@@ -6,7 +6,8 @@
  * conteste. Llega al messenger como cualquier conversación: un hilo por aparato.
  *
  * Quién es quién lo dice el ACTA, y nada más:
- *   · a quién se manda: los miembros con llave de cifrado, menos yo y los servicios (`cn`).
+ *   · a quién se manda: los miembros con llave de cifrado, menos yo, los servicios (`cn`) y la
+ *     maestra de una bóveda (no es un aparato).
  *   · de quién se acepta: un miembro, y solo si la llave que selló el sobre es SU llave del
  *     acta. El saludo del transporte no autentica; el sobre sí (lo armó quien tiene la privada).
  *
@@ -25,7 +26,7 @@ export const DM = 'DM'
 export const DM_ACK = 'DM_ACK'
 
 /**
- * @typedef {{ pub: string, encPub?: string, label?: string, cn?: string, caps?: string[] }} Member
+ * @typedef {{ pub: string, encPub?: string, label?: string, cn?: string, caps?: string[], vault?: string }} Member
  * @typedef {{ name: string, mime: string, data: Uint8Array, w?: number, h?: number }} OwnFile
  * @typedef {{ id: string, from: string, label: string | null, text: string, ts: number, file: OwnFile | null, queued: boolean }} OwnMessage
  */
@@ -42,8 +43,12 @@ const fail = (code, message) => Object.assign(new Error(message), { code })
  */
 export function ownRecipients (acta, myPub) {
   if (!acta) return []
+  // La MAESTRA de una bóveda no es un aparato: la nombra su llave de comunicación (`cn: 'vault'`,
+  // campo `vault`). Solo sella el acta; un mensaje a ella el proxio lo repartiría a todos los
+  // aparatos con papel, por duplicado y con un sobre que ninguno abre.
+  const masters = (acta.members || []).filter((m) => m?.cn === 'vault' && typeof m.vault === 'string').map((m) => /** @type {string} */ (m.vault))
   return (acta.members || []).filter((m) => m && typeof m.pub === 'string' && typeof m.encPub === 'string' && m.encPub &&
-    !m.cn && !samePubkey(m.pub, myPub))
+    !m.cn && !samePubkey(m.pub, myPub) && !masters.some((v) => samePubkey(v, m.pub)))
 }
 
 /**

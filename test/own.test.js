@@ -13,9 +13,10 @@ const k = (n) => JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x' + n, y: 'y' + 
 const ME = k('me')
 const PHONE = { pub: k('phone'), encPub: k('phone-enc'), label: 'Teléfono' }
 const LAPTOP = { pub: k('laptop'), encPub: k('laptop-enc'), label: 'Portátil' }
-const VAULT = { pub: k('vault'), encPub: k('vault-enc'), cn: 'vault' }
+const MASTER = { pub: k('master'), encPub: k('master-enc'), label: '', caps: ['sealer'] }
+const VAULT = { pub: k('vault'), encPub: k('vault-enc'), cn: 'vault', vault: MASTER.pub }
 const NOENC = { pub: k('noenc'), label: 'Viejo' }
-const acta = { members: [{ pub: ME, encPub: k('me-enc') }, PHONE, LAPTOP, VAULT, NOENC] }
+const acta = { members: [MASTER, { pub: ME, encPub: k('me-enc') }, PHONE, LAPTOP, VAULT, NOENC] }
 
 function fakeClient () {
   const sent = []
@@ -26,7 +27,7 @@ function fakeClient () {
   }
 }
 
-test('a quién se escribe: miembros con llave de cifrado, menos yo y los servicios', () => {
+test('a quién se escribe: miembros con llave de cifrado, menos yo, los servicios y la maestra de la bóveda', () => {
   assert.deepEqual(ownRecipients(acta, ME).map((m) => m.label), ['Teléfono', 'Portátil'])
   assert.deepEqual(ownRecipients(null, ME), [])
 })

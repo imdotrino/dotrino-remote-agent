@@ -78,6 +78,7 @@ export type Member = {
     label?: string;
     cn?: string;
     caps?: string[];
+    vault?: string;
 };
 export type OwnFile = {
     name: string;
