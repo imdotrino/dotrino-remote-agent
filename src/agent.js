@@ -29,6 +29,7 @@ import { canGreet, missingCaps } from './membership.js'
 import { installNodeGlobals } from '../node-globals.js'
 import { makeEphemeral, deriveKey, seal, open } from '../e2e.js'
 import { makeCatchUp, makeThrottle } from './catch-up.js'
+import { ownMessages } from './own.js'
 
 /** Fallos de `verifyChain` que un acta más nueva no arregla: el saludo no prueba ni quién lo firmó. */
 const PRE_AUTH = new Set(['shape', 'no-device-pubkey', 'bad-action-signature', 'cert-device-mismatch'])
@@ -148,7 +149,7 @@ export class AgentSession {
 }
 
 /**
- * Arranca el agente. Devuelve `{ machine, machineId, master, client, reportIncident, isBlocked, checkCap, record, close }`.
+ * Arranca el agente. Devuelve `{ machine, machineId, master, client, reportIncident, isBlocked, checkCap, record, sendOwn, ownDevices, close }`.
  *
  * @param {object} [opts]
  * @param {string} [opts.label]       qué agente es (`terminal-agent`, `ia-agent`…): lo contesta el pong
@@ -166,6 +167,9 @@ export class AgentSession {
  * @param {import('@dotrino/proxy-client').WebSocketProxyClient} [opts.client]  transporte ya conectado (SOLO pruebas).
  * @param {string} [opts.product]     qué producto es (`accounts`, `terminal-agent`…), para el anuncio a la bóveda.
  * @param {string} [opts.version]     su versión. Sin `product`/`version` se anuncia como `remote-agent`.
+ * @param {(m: import('./own.js').OwnMessage) => void} [opts.onOwnMessage]  un mensaje de otro aparato de la
+ *   cuenta (own.js): ya autenticado contra el acta y con su acuse mandado.
+ * @param {(id: string, from: string) => void} [opts.onOwnAck]  un aparato de la cuenta acusó un mensaje de `sendOwn`.
  * @param {string[]} [opts.needs]     los permisos del acta que necesita, además de `sign`, que lo
  *   añade este pilar: sin él no se abre ninguna sesión (`@dotrino/compat` ≥ 0.5.0). Desde 0.38.0
  *   también se EXIGEN a quien saluda: un aparato sin ellos no abre sesión (`missing-cap`), y si
@@ -219,6 +223,22 @@ export async function startRemoteAgent (opts = {}) {
     await c.connect()
     return c
   })()
+
+  // LOS MENSAJES ENTRE APARATOS DE LA CUENTA (own.js) van sellados con el sobre de persona a
+  // persona y la llave de cifrado de ESTA máquina, que es la que el acta tiene apuntada. Se pone
+  // antes de identificarse: así `identify` anuncia la llave (`myEncPub`) y los demás la
+  // encuentran. Lo que no va sellado (el saludo y la sesión, que cifran por su cuenta) sigue
+  // igual: el cliente no exige sellado.
+  if (link.enc?.publickey && link.enc?.privateJwk && !opts.client) {
+    const [{ identitySealing, importEncPrivate }, { keyIdentity }] = await Promise.all([
+      import('@dotrino/proxy-client'), import('@dotrino/identity/e2e')
+    ])
+    const privateKey = await importEncPrivate(link.enc.privateJwk)
+    client.updateConfig({
+      myEncPub: link.enc.publickey,
+      sealing: identitySealing(keyIdentity({ encPub: link.enc.publickey, privateKey }), { app: 'messenger' })
+    })
+  }
 
   // Identificarse bajo la pubkey de ESTA máquina (firmado con su D).
   const identify = async () => {
@@ -670,8 +690,21 @@ export async function startRemoteAgent (opts = {}) {
     if (typeof payload.acta?.seq === 'number' && payload.acta.seq > (link.actaSeq ?? -1)) await catchUp()
   }
 
-  client.on('message', (/** @type {string} */ from, /** @type {any} */ payload) => {
+  // Lo que se manda y se recibe entre los aparatos de la cuenta (own.js).
+  const own = ownMessages({
+    client, myPub, acta: trustedActa, catchUp,
+    isBlocked: (pub) => blockedSet.has(pub),
+    onMessage: opts.onOwnMessage, onAck: opts.onOwnAck,
+    warn: (line) => { if (!opts.quiet) console.error('[remote-agent] ' + line) }
+  })
+
+  client.on('message', (/** @type {string} */ from, /** @type {any} */ payload, /** @type {any} */ meta) => {
     if (!payload || typeof payload !== 'object') return
+    // Un mensaje de otro aparato de la cuenta (own.js): sellado, y solo DM o su acuse.
+    if (meta?.sealed && (payload.type === 'DM' || payload.type === 'DM_ACK')) {
+      own.handle(from, payload, meta).catch((e) => { if (!opts.quiet) console.error('[remote-agent] own message:', /** @type {Error} */ (e).message) })
+      return
+    }
     if (payload.type === HS) handleHandshake(from, payload).catch((e) => send(from, { type: ERROR, error: e.message }))
     else if (payload.type === DATA) handleData(from, payload)
     // Sonda de presencia (liveness): el cliente hace ping y respondemos pong con el
@@ -719,7 +752,7 @@ export async function startRemoteAgent (opts = {}) {
   }
   if (opts.onReady) { try { opts.onReady({ machine: myPub, machineId: myId, master }) } catch (_) {} }
 
-  return { machine: myPub, machineId: myId, master, client, reportIncident, isBlocked: (/** @type {string} */ pub) => blockedSet.has(pub), checkCap, record: trustedActa, close: stop }
+  return { machine: myPub, machineId: myId, master, client, reportIncident, isBlocked: (/** @type {string} */ pub) => blockedSet.has(pub), checkCap, record: trustedActa, sendOwn: own.send, ownDevices: own.devices, close: stop }
 }
 
 export default { startRemoteAgent }

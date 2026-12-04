@@ -117,6 +117,31 @@ parámetros (`{ ns, proxyUrl: link.proxy, masterPubkey: link.iss, device, cert, 
 Un agente que corre UNA vez (un bot por cron) no tiene el tic de renovación de
 `startRemoteAgent`: que llame a `renewLink(link)` en cada corrida, o su cert muere a los 30 días.
 
+### Mensajes a tus otros aparatos (`sendOwn`, 0.41.0)
+
+El agente puede escribirle a los demás aparatos de la cuenta —el teléfono, el navegador— y
+recibir lo que le contesten. Llega al **messenger** como una conversación por aparato.
+
+```js
+const agent = await startRemoteAgent({
+  onOwnMessage: (m) => console.log(m.label, m.text, m.file?.name),  // { id, from, label, text, ts, file, queued }
+  onOwnAck: (id, from) => console.log('recibido', id)
+})
+const { id, sentTo, failed } = await agent.sendOwn({
+  text: 'vista previa', file: { name: 'clip.mp4', mime: 'video/mp4', data: bytes }, to: 'Teléfono'  // `to`: nombre del acta o llave; sin él, a todos
+})
+agent.ownDevices()   // [{ pub, label }] a quién se puede escribir
+```
+
+- **Quién es quién lo dice el acta.** Se manda a los miembros con llave de cifrado, menos el
+  propio agente y los servicios (`cn`). Se acepta solo de un miembro que selló con SU llave
+  del acta; un aparato recién emparejado se encuentra trayendo el acta en el momento.
+- **El protocolo es el del messenger** (`DM` / `DM_ACK`), sellado con el sobre de persona a
+  persona (`@dotrino/identity/e2e`) y la marca `messenger`. Por pubkey: si el aparato está
+  apagado, espera en la cola del proxio (24 h, **hasta 8 MB**; más grande da
+  `too-big-for-queue`).
+- Nada se guarda en disco: lo que llega se entrega a `onOwnMessage`.
+
 ### El enlace va cifrado en reposo
 
 `saveLink` escribe `link.json` cifrado con `@dotrino/vault/atrest` (≥ 0.115.0), el mismo

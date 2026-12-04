@@ -1,0 +1,120 @@
+/**
+ * MENSAJES ENTRE LOS APARATOS DE LA CUENTA (own.js).
+ *
+ * Lo que se fija: a quién se manda (miembros con llave de cifrado, menos yo y los servicios),
+ * de quién se acepta (un miembro, y solo si selló con SU llave del acta), que lo aceptado se
+ * acusa, y que un aparato recién emparejado se encuentra trayendo el acta.
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { ownMessages, ownRecipients, validDm } from '../src/own.js'
+
+const k = (n) => JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x' + n, y: 'y' + n })
+const ME = k('me')
+const PHONE = { pub: k('phone'), encPub: k('phone-enc'), label: 'Teléfono' }
+const LAPTOP = { pub: k('laptop'), encPub: k('laptop-enc'), label: 'Portátil' }
+const VAULT = { pub: k('vault'), encPub: k('vault-enc'), cn: 'vault' }
+const NOENC = { pub: k('noenc'), label: 'Viejo' }
+const acta = { members: [{ pub: ME, encPub: k('me-enc') }, PHONE, LAPTOP, VAULT, NOENC] }
+
+function fakeClient () {
+  const sent = []
+  return {
+    sent,
+    pubkeyOfToken: () => null,
+    async sendSealed (to, payload, opts) { sent.push({ to, payload, opts }) }
+  }
+}
+
+test('a quién se escribe: miembros con llave de cifrado, menos yo y los servicios', () => {
+  assert.deepEqual(ownRecipients(acta, ME).map((m) => m.label), ['Teléfono', 'Portátil'])
+  assert.deepEqual(ownRecipients(null, ME), [])
+})
+
+test('send manda a cada aparato con SU llave del acta y la marca del messenger', async () => {
+  const client = fakeClient()
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false })
+  const r = await own.send({ text: 'hola', file: { name: 'a.mp3', mime: 'audio/mpeg', data: new Uint8Array([1, 2]) } })
+  assert.equal(r.sentTo.length, 2)
+  assert.equal(client.sent.length, 2)
+  for (const s of client.sent) {
+    assert.equal(s.payload.type, 'DM')
+    assert.equal(s.payload.mid, r.id)
+    assert.equal(s.opts.app, 'messenger')
+    assert.ok(s.payload.file.data instanceof Uint8Array)
+  }
+  assert.equal(client.sent[0].opts.peerEncPub, PHONE.encPub)
+})
+
+test('send con `to` elige por nombre del acta; sin coincidencia lo dice', async () => {
+  const client = fakeClient()
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false })
+  const r = await own.send({ text: 'x', to: 'teléfono' })
+  assert.deepEqual(r.sentTo.map((d) => d.label), ['Teléfono'])
+  await assert.rejects(own.send({ text: 'x', to: 'nadie' }), (e) => e.code === 'no-match')
+})
+
+test('sin otros aparatos en el acta, no-devices', async () => {
+  const own = ownMessages({ client: fakeClient(), myPub: ME, acta: () => ({ members: [{ pub: ME, encPub: k('me-enc') }] }), catchUp: async () => false })
+  await assert.rejects(own.send({ text: 'x' }), (e) => e.code === 'no-devices')
+})
+
+test('lo que manda un miembro con su llave se entrega y se acusa', async () => {
+  const client = fakeClient()
+  const got = []
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, onMessage: (m) => got.push(m) })
+  const handled = await own.handle('tok', { type: 'DM', mid: 'm1', text: 'listo', ts: 5 }, { sealed: true, fromPubkey: PHONE.pub, senderEncPub: PHONE.encPub })
+  assert.equal(handled, true)
+  assert.equal(got.length, 1)
+  assert.equal(got[0].label, 'Teléfono')
+  assert.equal(got[0].text, 'listo')
+  assert.deepEqual(client.sent[0].payload, { type: 'DM_ACK', id: 'm1' })
+  assert.equal(client.sent[0].opts.quiet, true)
+})
+
+test('sellado con otra llave que la del acta, se descarta', async () => {
+  const client = fakeClient()
+  const got = []
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, onMessage: (m) => got.push(m) })
+  await own.handle('tok', { type: 'DM', mid: 'm1', text: 'x' }, { sealed: true, fromPubkey: PHONE.pub, senderEncPub: LAPTOP.encPub })
+  assert.equal(got.length, 0)
+  assert.equal(client.sent.length, 0)
+})
+
+test('de quien no está en el acta, de un servicio o bloqueado, no se acepta', async () => {
+  const got = []
+  const own = ownMessages({ client: fakeClient(), myPub: ME, acta: () => acta, catchUp: async () => false, isBlocked: (p) => p === LAPTOP.pub, onMessage: (m) => got.push(m) })
+  await own.handle('t', { type: 'DM', text: 'x' }, { sealed: true, fromPubkey: k('stranger'), senderEncPub: k('stranger-enc') })
+  await own.handle('t', { type: 'DM', text: 'x' }, { sealed: true, fromPubkey: VAULT.pub, senderEncPub: VAULT.encPub })
+  await own.handle('t', { type: 'DM', text: 'x' }, { sealed: true, fromPubkey: LAPTOP.pub, senderEncPub: LAPTOP.encPub })
+  assert.equal(got.length, 0)
+})
+
+test('sin sellar no es un mensaje entre aparatos', async () => {
+  const own = ownMessages({ client: fakeClient(), myPub: ME, acta: () => acta, catchUp: async () => false })
+  assert.equal(await own.handle('t', { type: 'DM', text: 'x' }, { fromPubkey: PHONE.pub }), false)
+})
+
+test('un aparato recién emparejado se encuentra trayendo el acta', async () => {
+  let current = { members: [{ pub: ME, encPub: k('me-enc') }] }
+  const got = []
+  const own = ownMessages({
+    client: fakeClient(), myPub: ME, acta: () => current,
+    catchUp: async () => { current = acta; return true },
+    onMessage: (m) => got.push(m)
+  })
+  await own.handle('t', { type: 'DM', text: 'nuevo' }, { sealed: true, fromPubkey: PHONE.pub, senderEncPub: PHONE.encPub })
+  assert.equal(got.length, 1)
+})
+
+test('el acuse llama a onAck con quién lo acusó', async () => {
+  const acks = []
+  const own = ownMessages({ client: fakeClient(), myPub: ME, acta: () => acta, catchUp: async () => false, onAck: (id, from) => acks.push([id, from]) })
+  await own.handle('t', { type: 'DM_ACK', id: 'm9' }, { sealed: true, fromPubkey: PHONE.pub, senderEncPub: PHONE.encPub })
+  assert.deepEqual(acks, [['m9', PHONE.pub]])
+})
+
+test('validDm descarta un archivo sin bytes entero', () => {
+  assert.equal(validDm({ type: 'DM', text: 'pie', file: { name: 'x', data: 'no' } }), null)
+  assert.equal(validDm({ type: 'DM', text: 'ok' })?.text, 'ok')
+})

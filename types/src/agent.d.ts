@@ -1,5 +1,5 @@
 /**
- * Arranca el agente. Devuelve `{ machine, machineId, master, client, reportIncident, isBlocked, checkCap, record, close }`.
+ * Arranca el agente. Devuelve `{ machine, machineId, master, client, reportIncident, isBlocked, checkCap, record, sendOwn, ownDevices, close }`.
  *
  * @param {object} [opts]
  * @param {string} [opts.label]       qué agente es (`terminal-agent`, `ia-agent`…): lo contesta el pong
@@ -17,6 +17,9 @@
  * @param {import('@dotrino/proxy-client').WebSocketProxyClient} [opts.client]  transporte ya conectado (SOLO pruebas).
  * @param {string} [opts.product]     qué producto es (`accounts`, `terminal-agent`…), para el anuncio a la bóveda.
  * @param {string} [opts.version]     su versión. Sin `product`/`version` se anuncia como `remote-agent`.
+ * @param {(m: import('./own.js').OwnMessage) => void} [opts.onOwnMessage]  un mensaje de otro aparato de la
+ *   cuenta (own.js): ya autenticado contra el acta y con su acuse mandado.
+ * @param {(id: string, from: string) => void} [opts.onOwnAck]  un aparato de la cuenta acusó un mensaje de `sendOwn`.
  * @param {string[]} [opts.needs]     los permisos del acta que necesita, además de `sign`, que lo
  *   añade este pilar: sin él no se abre ninguna sesión (`@dotrino/compat` ≥ 0.5.0). Desde 0.38.0
  *   también se EXIGEN a quien saluda: un aparato sin ellos no abre sesión (`missing-cap`), y si
@@ -48,6 +51,8 @@ export function startRemoteAgent(opts?: {
     client?: import("@dotrino/proxy-client").WebSocketProxyClient | undefined;
     product?: string | undefined;
     version?: string | undefined;
+    onOwnMessage?: ((m: import("./own.js").OwnMessage) => void) | undefined;
+    onOwnAck?: ((id: string, from: string) => void) | undefined;
     needs?: string[] | undefined;
 }): Promise<{
     machine: string;
@@ -72,6 +77,27 @@ export function startRemoteAgent(opts?: {
         code: "no-record" | "not-in-record" | "missing-cap";
     }>;
     record: () => DotrinoActa | null;
+    sendOwn: ({ text, file, to }: {
+        text?: string;
+        file?: OwnFile | null;
+        to?: string | null;
+    }) => Promise<{
+        id: string;
+        sentTo: Array<{
+            pub: string;
+            label: string | null;
+        }>;
+        failed: Array<{
+            pub: string;
+            label: string | null;
+            code: string;
+            error: string;
+        }>;
+    }>;
+    ownDevices: () => {
+        pub: string;
+        label: string | null;
+    }[];
     close: () => void;
 }>;
 /** Sesión cifrada con un dispositivo cliente. La app recibe esto en `onSession`. */
