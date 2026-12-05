@@ -55,6 +55,24 @@ test('send con `to` elige por nombre del acta; sin coincidencia lo dice', async 
   await assert.rejects(own.send({ text: 'x', to: 'nadie' }), (e) => e.code === 'no-match')
 })
 
+test('el tope es del camino de cada aparato: lo que no cabe en la cola de uno sale para otro', async () => {
+  const sent = []
+  const client = {
+    pubkeyOfToken: () => null,
+    async sendSealed (to, payload, opts) {
+      // El teléfono está apagado y el archivo no cabe en la cola; el portátil está conectado.
+      if (opts.peerEncPub === PHONE.encPub) throw Object.assign(new Error('too big to wait in the proxy'), { code: 'too-big-for-queue' })
+      sent.push(opts.peerEncPub)
+    }
+  }
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false })
+  const r = await own.send({ text: 'grande', file: { name: 'a.jpg', mime: 'image/jpeg', data: new Uint8Array([1]) } })
+  assert.deepEqual(r.sentTo.map((d) => d.label), ['Portátil'])
+  assert.deepEqual(r.failed.map((d) => [d.label, d.code]), [['Teléfono', 'too-big-for-queue']])
+  // Para uno solo que no cabe, se dice con su código.
+  await assert.rejects(own.send({ text: 'grande', to: 'teléfono' }), (e) => e.code === 'too-big-for-queue')
+})
+
 test('sin otros aparatos en el acta, no-devices', async () => {
   const own = ownMessages({ client: fakeClient(), myPub: ME, acta: () => ({ members: [{ pub: ME, encPub: k('me-enc') }] }), catchUp: async () => false })
   await assert.rejects(own.send({ text: 'x' }), (e) => e.code === 'no-devices')

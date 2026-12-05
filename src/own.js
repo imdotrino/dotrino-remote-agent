@@ -133,8 +133,11 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
 
   /**
    * Manda un mensaje a los aparatos de la cuenta. `to` elige a quién: la llave, el nombre del
-   * acta; sin `to`, a todos. Lanza con `code` si no hay a
-   * quién (`no-devices`, `no-match`) o si no cabe en la cola (`too-big-for-queue`).
+   * acta; sin `to`, a todos. Lanza con `code` si no hay a quién (`no-devices`, `no-match`) o si
+   * no salió para nadie (el `code` del primero). El tope de tamaño es del CAMINO de cada aparato
+   * (`@dotrino/proxy-client`): 8 MB si espera en la cola (`too-big-for-queue`), 25 MB por el
+   * proxio en vivo (`too-big-for-relay`), sin tope por el canal directo. Por eso se mira aparato
+   * por aparato: lo que no cabe en la cola de uno apagado sí sale para otro conectado.
    *
    * @param {{ text?: string, file?: OwnFile | null, to?: string | null }} msg
    * @returns {Promise<{ id: string, sentTo: Array<{ pub: string, label: string | null }>, failed: Array<{ pub: string, label: string | null, code: string, error: string }> }>}
@@ -159,8 +162,6 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
         sentTo.push({ pub: m.pub, label: m.label || null })
       } catch (thrown) {
         const e = /** @type {Error & { code?: string }} */ (thrown)
-        // No cabe en la cola: no cabe para nadie, y se dice como tal.
-        if (e.code === 'too-big-for-queue') throw e
         failed.push({ pub: m.pub, label: m.label || null, code: e.code || 'send-failed', error: e.message })
       }
     }
