@@ -7,7 +7,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ownMessages, ownRecipients, validDm } from '../src/own.js'
+import { ownMessages, ownRecipients, validDm, ACK_TRIES, ACK_WAIT_MS, ACK_WAIT_PER_MB_MS } from '../src/own.js'
 
 const k = (n) => JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x' + n, y: 'y' + n })
 const ME = k('me')
@@ -136,4 +136,50 @@ test('el acuse llama a onAck con quién lo acusó', async () => {
 test('validDm descarta un archivo sin bytes entero', () => {
   assert.equal(validDm({ type: 'DM', text: 'pie', file: { name: 'x', data: 'no' } }), null)
   assert.equal(validDm({ type: 'DM', text: 'ok' })?.text, 'ok')
+})
+
+/** Temporizadores a mano: `run()` dispara los pendientes. */
+function fakeTimers () {
+  let next = 1
+  const live = new Map()
+  return {
+    live,
+    set: (f, ms) => { const id = next++; live.set(id, { f, ms }); return id },
+    clear: (id) => { live.delete(id) },
+    async run () { const all = [...live.entries()]; live.clear(); for (const [, t] of all) await t.f(); return all.map(([, t]) => t.ms) }
+  }
+}
+
+test('lo que no se acusa se manda otra vez, por pubkey, con el mismo mid (Android lo mató a mitad)', async () => {
+  const client = fakeClient(); const timers = fakeTimers()
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, timers })
+  const r = await own.send({ text: 'v', file: { name: 'v.mp4', mime: 'video/mp4', data: new Uint8Array(3 * 1024 * 1024) }, to: 'Teléfono' })
+  assert.equal(client.sent.length, 1)
+  const waits = await timers.run()
+  assert.deepEqual(waits, [ACK_WAIT_MS + 3 * ACK_WAIT_PER_MB_MS], 'the wait grows with the size')
+  assert.equal(client.sent.length, 2, 'sent again')
+  assert.equal(client.sent[1].payload.mid, r.id, 'with the same id: the phone drops the repeat')
+  assert.deepEqual(client.sent[1].to, [PHONE.pub])
+  assert.deepEqual(await timers.run(), [2 * (ACK_WAIT_MS + 3 * ACK_WAIT_PER_MB_MS)], 'and waits twice as long next time')
+  // Llega el acuse: se deja de vigilar.
+  await own.handle('T', { type: 'DM_ACK', id: r.id }, { sealed: true, fromPubkey: PHONE.pub, senderEncPub: PHONE.encPub })
+  assert.equal(timers.live.size, 0)
+  assert.deepEqual(own.pending(), [])
+})
+
+test('acusado a tiempo, no se repite; sin acuse tras los intentos, se dice', async () => {
+  const client = fakeClient(); const timers = fakeTimers(); const warns = []
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, timers, warn: (w) => warns.push(w) })
+  const a = await own.send({ text: 'a', to: 'Teléfono' })
+  await own.handle('T', { type: 'DM_ACK', id: a.id }, { sealed: true, fromPubkey: PHONE.pub, senderEncPub: PHONE.encPub })
+  assert.equal(timers.live.size, 0, 'acknowledged: nothing to watch')
+  // El acuse de OTRO aparato no vale por el del teléfono.
+  const b = await own.send({ text: 'b' })
+  await own.handle('T', { type: 'DM_ACK', id: b.id }, { sealed: true, fromPubkey: LAPTOP.pub, senderEncPub: LAPTOP.encPub })
+  assert.deepEqual(own.pending().map((p) => p.pub), [PHONE.pub])
+  for (let i = 0; i < ACK_TRIES; i++) await timers.run()
+  assert.equal(client.sent.filter((s) => s.payload.mid === b.id && s.to[0] === PHONE.pub).length, ACK_TRIES, 'the first send and the retries')
+  assert.ok(warns.some((w) => w.includes('never acknowledged')), 'said in the log')
+  assert.deepEqual(own.pending(), [])
+  own.close()
 })

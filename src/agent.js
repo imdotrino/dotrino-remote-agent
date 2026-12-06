@@ -652,6 +652,7 @@ export async function startRemoteAgent (opts = {}) {
 
   const stop = () => {
     clearInterval(revTimer); clearInterval(sweeper)
+    own.close()
     if (net) net.stop().catch(() => {})
     for (const s of sessions.values()) s.close()
     try { client.close() } catch {}

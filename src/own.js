@@ -76,6 +76,26 @@ export function validDm (p) {
 }
 
 /**
+ * HASTA QUE EL APARATO DIGA «RECIBIDO» (dueño, 2026-12-06: la tablet recibió un video y el
+ * siguiente se quedó a medias). Que el mensaje salga no quiere decir que llegue: el proxio lo
+ * entrega en vivo y ya no lo guarda, y si el teléfono muere a mitad (Android lo mató por memoria
+ * con las partes en RAM) se pierde para siempre. Por eso lo que no se acusa se manda otra vez, por
+ * pubkey: si el aparato está apagado espera en la cola del proxio. El otro lado descarta el
+ * repetido por su `mid` y lo acusa igual.
+ *
+ * La espera crece con el tamaño (un archivo grande tarda en llegar) y se duplica en cada intento.
+ */
+export const ACK_WAIT_MS = 30_000
+export const ACK_WAIT_PER_MB_MS = 5_000
+export const ACK_TRIES = 5
+
+/** @param {Record<string, unknown>} payload @returns {number} */
+const ackWaitFor = (payload) => {
+  const f = /** @type {{ data?: Uint8Array } | undefined} */ (payload.file)
+  return ACK_WAIT_MS + Math.ceil((f?.data?.length || 0) / (1024 * 1024)) * ACK_WAIT_PER_MB_MS
+}
+
+/**
  * Engancha los mensajes entre aparatos a un agente ya conectado.
  *
  * @param {object} args
@@ -87,8 +107,35 @@ export function validDm (p) {
  * @param {(m: OwnMessage) => void} [args.onMessage]
  * @param {(id: string, from: string) => void} [args.onAck]
  * @param {(line: string) => void} [args.warn]
+ * @param {{ set: (f: () => void, ms: number) => any, clear: (t: any) => void }} [args.timers]  solo para las pruebas
  */
-export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => false, onMessage, onAck, warn = () => {} }) {
+export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => false, onMessage, onAck, warn = () => {}, timers = { set: setTimeout, clear: clearTimeout } }) {
+  /** Lo mandado y todavía sin acuse, por `<mid>|<pub>`. @type {Map<string, { timer: any }>} */
+  const unacked = new Map()
+  const keyOf = (/** @type {string} */ id, /** @type {string} */ pub) => `${id}|${pub}`
+
+  /**
+   * Vigila el acuse de `payload` en `m`; si no llega, lo manda otra vez.
+   * @param {Member} m @param {Record<string, unknown>} payload @param {number} tryNo
+   */
+  const watch = (m, payload, tryNo) => {
+    const key = keyOf(/** @type {string} */ (payload.mid), m.pub)
+    const wait = ackWaitFor(payload) * 2 ** (tryNo - 1)
+    const timer = timers.set(async () => {
+      if (!unacked.has(key)) return
+      if (tryNo >= ACK_TRIES) {
+        unacked.delete(key)
+        warn(`own message ${payload.mid} to ${m.label || m.pub.slice(0, 12)} was never acknowledged after ${ACK_TRIES} tries`)
+        return
+      }
+      try { await client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP }) }
+      catch (e) { warn(`own message ${payload.mid} resend failed: ${/** @type {Error} */ (e).message}`) }
+      if (unacked.has(key)) watch(m, payload, tryNo + 1)
+    }, wait)
+    timer?.unref?.()
+    unacked.set(key, { timer })
+  }
+
   /**
    * El miembro del acta que selló esto, o null. Si no está, se trae el acta una vez: el aparato
    * puede ser de hace un minuto.
@@ -118,7 +165,11 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     const m = await senderOf(from, meta)
     if (!m) return true
     if (payload.type === DM_ACK) {
-      if (typeof payload.id === 'string') onAck?.(payload.id, m.pub)
+      if (typeof payload.id === 'string') {
+        const w = unacked.get(keyOf(payload.id, m.pub))
+        if (w) { timers.clear(w.timer); unacked.delete(keyOf(payload.id, m.pub)) }
+        onAck?.(payload.id, m.pub)
+      }
       return true
     }
     const dm = validDm(payload)
@@ -160,6 +211,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
       try {
         await client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP })
         sentTo.push({ pub: m.pub, label: m.label || null })
+        watch(m, payload, 1)
       } catch (thrown) {
         const e = /** @type {Error & { code?: string }} */ (thrown)
         failed.push({ pub: m.pub, label: m.label || null, code: e.code || 'send-failed', error: e.message })
@@ -172,5 +224,11 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
   /** Los aparatos a los que se puede escribir, para enseñarlos. */
   const devices = () => ownRecipients(acta(), myPub).map((m) => ({ pub: m.pub, label: m.label || null }))
 
-  return { handle, send, devices }
+  /** Lo que sigue esperando acuse: `[{ id, pub }]`. */
+  const pending = () => [...unacked.keys()].map((k) => { const i = k.indexOf('|'); return { id: k.slice(0, i), pub: k.slice(i + 1) } })
+
+  /** Deja de vigilar acuses (al parar el agente). */
+  const close = () => { for (const w of unacked.values()) timers.clear(w.timer); unacked.clear() }
+
+  return { handle, send, devices, pending, close }
 }
