@@ -91,10 +91,15 @@ export const DM_ACK: "DM_ACK";
  * pubkey: si el aparato está apagado espera en la cola del proxio. El otro lado descarta el
  * repetido por su `mid` y lo acusa igual.
  *
- * La espera crece con el tamaño (un archivo grande tarda en llegar) y se duplica en cada intento.
+ * LA ESPERA ES LA DE VERDAD, no la optimista (0.43.1). Por el proxio la tablet recibía a unos
+ * 80 KB/s (un video de 2 MB tardó 26 s), y con 30 s + 5 s/MB el reintento saltaba cuando el
+ * original todavía iba llegando: tres videos a la vez subieron 158 MB al proxio, cada reintento
+ * hacía más lento al anterior y el siguiente reintento llegaba antes. Ahora se cuenta a 20 s por MB
+ * (≈50 KB/s) y con TODO lo que sigue sin acusar para ese aparato, que comparte el mismo camino. Se
+ * duplica en cada intento.
  */
-export const ACK_WAIT_MS: 30000;
-export const ACK_WAIT_PER_MB_MS: 5000;
+export const ACK_WAIT_MS: 60000;
+export const ACK_WAIT_PER_MB_MS: 20000;
 export const ACK_TRIES: 5;
 export type Member = {
     pub: string;

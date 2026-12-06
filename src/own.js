@@ -83,17 +83,24 @@ export function validDm (p) {
  * pubkey: si el aparato está apagado espera en la cola del proxio. El otro lado descarta el
  * repetido por su `mid` y lo acusa igual.
  *
- * La espera crece con el tamaño (un archivo grande tarda en llegar) y se duplica en cada intento.
+ * LA ESPERA ES LA DE VERDAD, no la optimista (0.43.1). Por el proxio la tablet recibía a unos
+ * 80 KB/s (un video de 2 MB tardó 26 s), y con 30 s + 5 s/MB el reintento saltaba cuando el
+ * original todavía iba llegando: tres videos a la vez subieron 158 MB al proxio, cada reintento
+ * hacía más lento al anterior y el siguiente reintento llegaba antes. Ahora se cuenta a 20 s por MB
+ * (≈50 KB/s) y con TODO lo que sigue sin acusar para ese aparato, que comparte el mismo camino. Se
+ * duplica en cada intento.
  */
-export const ACK_WAIT_MS = 30_000
-export const ACK_WAIT_PER_MB_MS = 5_000
+export const ACK_WAIT_MS = 60_000
+export const ACK_WAIT_PER_MB_MS = 20_000
 export const ACK_TRIES = 5
 
-/** @param {Record<string, unknown>} payload @returns {number} */
-const ackWaitFor = (payload) => {
+/** @param {Record<string, unknown>} payload @returns {number} los bytes del archivo, o 0 */
+const fileBytes = (payload) => {
   const f = /** @type {{ data?: Uint8Array } | undefined} */ (payload.file)
-  return ACK_WAIT_MS + Math.ceil((f?.data?.length || 0) / (1024 * 1024)) * ACK_WAIT_PER_MB_MS
+  return f?.data?.length || 0
 }
+/** @param {number} bytes lo que hay en camino a ese aparato @returns {number} */
+const ackWaitFor = (bytes) => ACK_WAIT_MS + Math.ceil(bytes / (1024 * 1024)) * ACK_WAIT_PER_MB_MS
 
 /**
  * Engancha los mensajes entre aparatos a un agente ya conectado.
@@ -110,7 +117,7 @@ const ackWaitFor = (payload) => {
  * @param {{ set: (f: () => void, ms: number) => any, clear: (t: any) => void }} [args.timers]  solo para las pruebas
  */
 export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => false, onMessage, onAck, warn = () => {}, timers = { set: setTimeout, clear: clearTimeout } }) {
-  /** Lo mandado y todavía sin acuse, por `<mid>|<pub>`. @type {Map<string, { timer: any }>} */
+  /** Lo mandado y todavía sin acuse, por `<mid>|<pub>`. @type {Map<string, { timer: any, pub: string, bytes: number }>} */
   const unacked = new Map()
   const keyOf = (/** @type {string} */ id, /** @type {string} */ pub) => `${id}|${pub}`
 
@@ -136,7 +143,9 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
    */
   const watch = (m, payload, tryNo) => {
     const key = keyOf(/** @type {string} */ (payload.mid), m.pub)
-    const wait = ackWaitFor(payload) * 2 ** (tryNo - 1)
+    let inFlight = fileBytes(payload)
+    for (const [k, w] of unacked) if (k !== key && w.pub === m.pub) inFlight += w.bytes
+    const wait = ackWaitFor(inFlight) * 2 ** (tryNo - 1)
     const timer = timers.set(async () => {
       if (!unacked.has(key)) return
       if (tryNo >= ACK_TRIES) {
@@ -149,7 +158,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
       if (unacked.has(key)) watch(m, payload, tryNo + 1)
     }, wait)
     timer?.unref?.()
-    unacked.set(key, { timer })
+    unacked.set(key, { timer, pub: m.pub, bytes: fileBytes(payload) })
   }
 
   /**

@@ -201,3 +201,14 @@ test('al aparato conectado se le manda por su token (sube a canal directo); al a
   assert.equal(own.isOwnToken('T-STRANGER'), false)
   own.close()
 })
+
+test('la espera cuenta todo lo que va en camino al mismo aparato (tres videos a la vez)', async () => {
+  const client = fakeClient(); const timers = fakeTimers()
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, timers })
+  const mb = 1024 * 1024
+  await own.send({ text: 'a', file: { name: 'a.mp4', mime: 'video/mp4', data: new Uint8Array(4 * mb) }, to: 'Teléfono' })
+  await own.send({ text: 'b', file: { name: 'b.mp4', mime: 'video/mp4', data: new Uint8Array(3 * mb) }, to: 'Teléfono' })
+  const waits = [...timers.live.values()].map((t) => t.ms)
+  assert.deepEqual(waits, [ACK_WAIT_MS + 4 * ACK_WAIT_PER_MB_MS, ACK_WAIT_MS + 7 * ACK_WAIT_PER_MB_MS])
+  own.close()
+})
