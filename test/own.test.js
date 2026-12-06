@@ -183,3 +183,21 @@ test('acusado a tiempo, no se repite; sin acuse tras los intentos, se dice', asy
   assert.deepEqual(own.pending(), [])
   own.close()
 })
+
+test('al aparato conectado se le manda por su token (sube a canal directo); al apagado, por pubkey a la cola', async () => {
+  const byToken = []; const byPub = []
+  const client = {
+    pubkeyOfToken: (t) => (t === 'T-PHONE' ? PHONE.pub : null),
+    locate: async (pk, { app }) => { assert.equal(app, 'messenger'); return pk === PHONE.pub ? 'T-PHONE' : null },
+    async sendSealedTo (token, payload, opts) { byToken.push({ token, payload, opts }) },
+    async sendSealed (to, payload, opts) { byPub.push({ to, payload, opts }) }
+  }
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, timers: fakeTimers() })
+  await own.send({ text: 'hola' })
+  assert.deepEqual(byToken.map((s) => [s.token, s.opts.peerPubkey, s.opts.peerEncPub]), [['T-PHONE', PHONE.pub, PHONE.encPub]])
+  assert.deepEqual(byPub.map((s) => s.to[0]), [LAPTOP.pub])
+  // Y el canal directo se le acepta a un aparato de la cuenta, no a un token cualquiera.
+  assert.equal(own.isOwnToken('T-PHONE'), true)
+  assert.equal(own.isOwnToken('T-STRANGER'), false)
+  own.close()
+})

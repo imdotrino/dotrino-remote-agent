@@ -115,6 +115,22 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
   const keyOf = (/** @type {string} */ id, /** @type {string} */ pub) => `${id}|${pub}`
 
   /**
+   * EL CAMINO MÁS DIRECTO (CLAUDE.md, regla dura). Si el aparato está conectado se le manda por
+   * su token, y por token el pilar prefiere el canal directo (WebRTC, Bluetooth) y lo abre por
+   * debajo para lo que sigue. Por pubkey todo va por el proxio, siempre: era lo que hacía antes,
+   * y dos aparatos en la misma red se pasaban los videos dando la vuelta por internet (dueño,
+   * 2026-12-06). Si no está conectado, por pubkey: espera en la cola del proxio y lo timbra.
+   * @param {Member} m @param {Record<string, unknown>} payload
+   */
+  const deliver = async (m, payload) => {
+    const token = typeof client.locate === 'function'
+      ? await client.locate(m.pub, { app: OWN_APP }).catch(() => null)
+      : null
+    if (token) return client.sendSealedTo(token, payload, { peerPubkey: m.pub, peerEncPub: m.encPub })
+    return client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP })
+  }
+
+  /**
    * Vigila el acuse de `payload` en `m`; si no llega, lo manda otra vez.
    * @param {Member} m @param {Record<string, unknown>} payload @param {number} tryNo
    */
@@ -128,7 +144,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
         warn(`own message ${payload.mid} to ${m.label || m.pub.slice(0, 12)} was never acknowledged after ${ACK_TRIES} tries`)
         return
       }
-      try { await client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP }) }
+      try { await deliver(m, payload) }
       catch (e) { warn(`own message ${payload.mid} resend failed: ${/** @type {Error} */ (e).message}`) }
       if (unacked.has(key)) watch(m, payload, tryNo + 1)
     }, wait)
@@ -209,7 +225,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     const failed = []
     for (const m of wanted) {
       try {
-        await client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP })
+        await deliver(m, payload)
         sentTo.push({ pub: m.pub, label: m.label || null })
         watch(m, payload, 1)
       } catch (thrown) {
@@ -230,5 +246,11 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
   /** Deja de vigilar acuses (al parar el agente). */
   const close = () => { for (const w of unacked.values()) timers.clear(w.timer); unacked.clear() }
 
-  return { handle, send, devices, pending, close }
+  /** ¿Este token es de un aparato de la cuenta? Para aceptarle un canal directo. @param {string} token */
+  const isOwnToken = (token) => {
+    const pub = client.pubkeyOfToken?.(token)
+    return !!pub && ownRecipients(acta(), myPub).some((m) => samePubkey(m.pub, pub))
+  }
+
+  return { handle, send, devices, pending, close, isOwnToken }
 }

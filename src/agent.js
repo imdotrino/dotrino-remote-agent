@@ -205,6 +205,8 @@ export async function startRemoteAgent (opts = {}) {
   /** @type {Map<string, AgentSession>} */
   const sessions = new Map()
   const hasSessionFrom = (/** @type {string} */ token) => { for (const s of sessions.values()) if (s.from === token) return true; return false }
+  /** Lo pone own.js cuando está montado; hasta entonces, nadie es aparato de la cuenta. @type {(token: string) => boolean} */
+  let isOwnToken = () => false
 
   const proxyUrl = opts.proxyUrl || process.env.PROXY_URL || link.proxy || DEFAULT_PROXY
   // `client` inyectado: solo para las pruebas (transporte de mentira). En producción se
@@ -213,12 +215,13 @@ export async function startRemoteAgent (opts = {}) {
     const { getWebSocketProxyClient } = await import('@dotrino/proxy-client')
     // SIEMPRE EL CAMINO MÁS DIRECTO: WebRTC encendido (si la máquina tiene con qué: el
     // pilar carga `@dotrino/webrtc` si está instalado, y si no sigue por el proxio).
-    // Solo negocia canal directo quien YA tiene una sesión abierta: negociar arranca
-    // DTLS/ICE/SCTP, y eso no lo dispara cualquiera que conozca el token.
+    // Solo negocia canal directo quien YA tiene una sesión abierta o es un aparato de la
+    // cuenta (own.js): negociar arranca DTLS/ICE/SCTP, y eso no lo dispara cualquiera que
+    // conozca el token.
     const c = getWebSocketProxyClient({
       url: proxyUrl, autoReconnect: true,
       maxReconnectAttempts: 100000, reconnectDelay: 4000,
-      acceptDirectFrom: (token) => hasSessionFrom(token)
+      acceptDirectFrom: (token) => hasSessionFrom(token) || isOwnToken(token)
     })
     await c.connect()
     return c
@@ -698,6 +701,7 @@ export async function startRemoteAgent (opts = {}) {
     onMessage: opts.onOwnMessage, onAck: opts.onOwnAck,
     warn: (line) => { if (!opts.quiet) console.error('[remote-agent] ' + line) }
   })
+  isOwnToken = own.isOwnToken
 
   client.on('message', (/** @type {string} */ from, /** @type {any} */ payload, /** @type {any} */ meta) => {
     if (!payload || typeof payload !== 'object') return

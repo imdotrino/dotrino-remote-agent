@@ -77,6 +77,7 @@ export function ownMessages({ client, myPub, acta, catchUp, isBlocked, onMessage
         pub: string;
     }[];
     close: () => void;
+    isOwnToken: (token: string) => boolean;
 };
 /** La marca del sobre: la del messenger, que es quien enseña estos mensajes. */
 export const OWN_APP: "messenger";
