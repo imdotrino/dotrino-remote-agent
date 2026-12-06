@@ -15,7 +15,7 @@ export interface AgentIdentity {
   getVaultCert? (): Promise<{ cert: unknown }>
   vaultStatus? (): Promise<Record<string, unknown>>
   /** El TURN y el buzón del perfil (identity ≥ 0.143.0), con la forma de la opción `transport` de proxy-client. */
-  transport?: import('@dotrino/proxy-client').ProfileTransport
+  transport?: import('@dotrino/proxy-client').ProfileTransport | null
 }
 
 /** Un acta (la lista de miembros de una cuenta). Llega de la red: se comprueba antes de usarla. */

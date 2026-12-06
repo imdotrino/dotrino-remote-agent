@@ -47,6 +47,12 @@ declare module '@dotrino/identity/vault/remote.js' {
   }): Promise<{ acta?: import('./src/shapes.js').DotrinoActa } & Record<string, unknown>>
   export function requestRenew (o: { master: string, proxy: string, device: object, cert: unknown, onRevoked?: () => void }):
     Promise<{ cert: { seq?: number } & Record<string, unknown>, acta: import('./src/shapes.js').DotrinoActa }>  // el pilar ya juzgó los dos (checkVaultReply)
+  export function requestDrawer (o: { master: string, proxy: string, device: object, cert: unknown, acta?: unknown, ns: string, onRevoked?: () => void, timeoutMs?: number }):
+    Promise<{ sealed: unknown, acta: unknown }>  // el pilar ya comprobó quién contestó (verifyResponder)
+}
+
+declare module '@dotrino/vault/drawer' {
+  export function openDrawer (sealed: any, o: { openWrap: (wrap: any) => Promise<unknown>, acta?: unknown, masterPubkey?: string | null, sealers?: unknown, ns?: string | null }): Promise<Record<string, string>>
 }
 
 declare module '@dotrino/vault/atrest' {

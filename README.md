@@ -20,6 +20,10 @@ Provee lo común — y **solo** eso:
   reintenta, con días de margen. Un cert **ya vencido** no se renueva: ahí sí toca
   re-emparejar.
 - **Wiring de proxy + identity** (`identify` firmado, transporte por `proxy.dotrino.com`).
+- **El TURN y el buzón del perfil** (`src/transport.js`): el agente los saca del cajón `transport`
+  de su bóveda con la llave de cifrado de su enlace, y `identityFromLink(link).transport` da lo mismo
+  a un cliente Node. Hace falta darle a la máquina el permiso `transport` en la bóveda; sin él va
+  por directo y por el proxio (hasta 768 KB).
 - **Autodescubrimiento** de agentes por label (`listVaultDevices` + filtro).
 - **Auditoría** (`sessions.log` JSONL).
 

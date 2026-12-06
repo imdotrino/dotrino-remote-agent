@@ -20,6 +20,7 @@ import { signWithDevice, pubkeyId, makeDeviceKey, makeDeviceEncKey } from '@dotr
 import { requestDevices, requestRenew } from '@dotrino/identity/vault/remote.js'
 import { installNodeGlobals } from '../node-globals.js'
 import { adoptRecord } from './record.js'
+import { linkTransport } from './transport.js'
 import { verifySealerChain, genesisActa, sealActa } from '@dotrino/identity/acta'
 import { DEFAULT_PROXY, RENEW_BEFORE_MS } from '../protocol.js'
 // Estático y no perezoso: `loadLink`/`saveLink` son síncronos y así siguen. Necesita
@@ -281,6 +282,9 @@ export function identityFromLink (link, { dir = dataDir() } = {}) {
   const iss = link.iss  // comprobado arriba
   return {
     me: { publickey: device.publickey },
+    // El TURN y el buzón del perfil, con la forma de `identity.transport` del navegador: quien
+    // use esta identidad con `@dotrino/proxy-client` se lo pasa como `transport`.
+    transport: linkTransport(link),
     /** @param {object} data */
     async signData (data) {
       const signed = await signWithDevice({ privateJwk: device.privateJwk, publickey: device.publickey, data })

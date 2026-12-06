@@ -35,6 +35,7 @@ import { ownMessages } from './own.js'
 const PRE_AUTH = new Set(['shape', 'no-device-pubkey', 'bad-action-signature', 'cert-device-mismatch'])
 import { HS, ACK, DATA, PING, PONG, ERROR, VMSG, SIGN_SCOPE, SESSION_TTL_MS, SESSION_GONE_MS, REVOKE_REFRESH_MS, DEFAULT_PROXY } from '../protocol.js'
 import { loadLink, saveLink, dataDir, renewalReason, storeRenewedCert } from './link.js'
+import { linkTransport } from './transport.js'
 import { declare } from '@dotrino/compat'
 import { VAULT_PROTOCOL, VAULT_SPEAKS } from '@dotrino/vault/protocol'
 /** @typedef {import('./shapes.js').DotrinoActa} DotrinoActa */
@@ -211,6 +212,10 @@ export async function startRemoteAgent (opts = {}) {
   const proxyUrl = opts.proxyUrl || process.env.PROXY_URL || link.proxy || DEFAULT_PROXY
   // `client` inyectado: solo para las pruebas (transporte de mentira). En producción se
   // levanta el del ecosistema — no hay otro transporte.
+  // EL TURN Y EL BUZÓN DEL PERFIL (el proxio ya no da TURN ni lleva más de 768 KB): del cajón
+  // `transport` de la bóveda, abierto con la llave de cifrado de este enlace. Un enlace propio
+  // no tiene perfil del que sacarlo y sigue por directo y por el proxio.
+  const transport = opts.client ? null : linkTransport(link)
   const client = opts.client || await (async () => {
     const { getWebSocketProxyClient } = await import('@dotrino/proxy-client')
     // SIEMPRE EL CAMINO MÁS DIRECTO: WebRTC encendido (si la máquina tiene con qué: el
@@ -223,6 +228,7 @@ export async function startRemoteAgent (opts = {}) {
       maxReconnectAttempts: 100000, reconnectDelay: 4000,
       acceptDirectFrom: (token) => hasSessionFrom(token) || isOwnToken(token)
     })
+    if (transport) c.setTransport(transport)
     await c.connect()
     return c
   })()
@@ -389,6 +395,9 @@ export async function startRemoteAgent (opts = {}) {
       if (!chk.ok) throw new Error('invalid renewed cert: ' + chk.reason)
       await storeRenewedCert({ dir, link, cert, acta })
       audit('cert-renew', { seq: cert.seq })
+      // Un papel nuevo puede traer el permiso `transport` (se dio después de emparejar): el pilar
+      // no reintenta un «sin permiso», así que se le vuelve a dar el transporte para que pregunte.
+      if (transport) client.setTransport(transport)
       if (!opts.quiet) console.log(`[remote-agent] cert renewed against record #${cert.seq}`)
     } catch (e) {
       // No es fatal: el papel de antes sigue sirviendo para todo lo que el acta le siga
