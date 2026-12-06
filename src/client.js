@@ -149,6 +149,10 @@ export class RemoteAgentClient {
     // Solo negocia canal directo quien contestó NUESTRO saludo.
     const client = new WebSocketProxyClient({
       url: this.proxyUrl, autoReconnect: true,
+      // EL TURN Y EL BUZÓN DEL PERFIL (proxy-client docs/transporte-del-perfil.md): el proxio ya no
+      // da TURN ni lleva más de 768 KB. Los da la identidad (identity ≥ 0.143.0); sin ella, solo
+      // canal directo.
+      transport: this.link.id?.transport || null,
       acceptDirectFrom: (token) => this._directPeers.has(token)
     })
     this.client = client
