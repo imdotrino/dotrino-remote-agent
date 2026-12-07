@@ -1,0 +1,284 @@
+/**
+ * EL SERVIDOR EFÍMERO DEL AGENTE (dueño, 2026-12-07; `dotrino-content/docs/DISENO.md` §17).
+ *
+ * Lo grande se PIDE al que lo envía. Un agente de PC (el terminal, la bóveda, cualquiera que use
+ * este paquete) con `TUNNEL_PROVIDER` en el cajón `transport` de su perfil levanta él solo un
+ * servidor HTTP local y lo saca a internet por un túnel, sin abrir puertos ni pedirle nada al
+ * usuario. Es el «buzón» del pilar (`transport.mailbox()` de `@dotrino/proxy-client`) servido desde
+ * la propia máquina en vez de un bucket:
+ *
+ *   - `put`: URL local con un token HMAC de un solo objeto. SUBIR ES AUTENTICADO: el túnel deja
+ *     llegar a cualquiera hasta aquí, y sin el token de ESE objeto no se sube nada.
+ *   - `get`: URL del túnel. BAJAR ES ABIERTO: lo que hay va cifrado con la llave del aviso (que
+ *     viaja sellado), caduca solo y su nombre es aleatorio (dueño: «como están cifrados y se borran
+ *     y las urls no son estáticas no me preocuparía»).
+ *
+ * El servidor borra lo caducado él solo; nadie más borra.
+ *
+ * Túneles (`TUNNEL_PROVIDER`): `cloudflare` (Quick Tunnel: gratis, sin cuenta; el binario
+ * `cloudflared` se baja una vez, versión fija y comprobada por su hash) o `ngrok` (pide
+ * `NGROK_AUTHTOKEN` y el binario `ngrok` en el PATH).
+ */
+import http from 'node:http'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
+
+export const TUNNEL_PROVIDERS = /** @type {const} */ (['cloudflare', 'ngrok'])
+export const EPHEMERAL_TTL_MS = 24 * 3600 * 1000
+export const EPHEMERAL_MAX_BYTES = 512 * 1024 * 1024
+const TUNNEL_WAIT_MS = 45_000
+
+/**
+ * CLOUDFLARED, VERSIÓN FIJA. Es un binario de un tercero: se baja de su release y se comprueba
+ * contra el hash que Cloudflare publica para esa versión. Subir de versión es cambiar esto.
+ */
+const CLOUDFLARED = {
+  version: '2026.12.0',
+  base: 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/',
+  /** @type {Record<string, { file: string, sha256: string, tgz?: boolean }>} */
+  assets: {
+    'linux-x64': { file: 'cloudflared-linux-amd64', sha256: '55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef' },
+    'linux-arm64': { file: 'cloudflared-linux-arm64', sha256: '113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373' },
+    'darwin-x64': { file: 'cloudflared-darwin-amd64.tgz', sha256: '09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7', tgz: true },
+    'darwin-arm64': { file: 'cloudflared-darwin-arm64.tgz', sha256: '898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60', tgz: true },
+    'win32-x64': { file: 'cloudflared-windows-amd64.exe', sha256: 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba' }
+  }
+}
+
+/** @param {string} msg @param {string} code */
+const fail = (msg, code) => Object.assign(new Error(msg), { code })
+
+/**
+ * ¿Pide el perfil servidor propio? Devuelve la config, `null` si no lo pide, o lanza si está a medias.
+ * @param {Record<string, string>} vars
+ * @returns {{ provider: 'cloudflare' | 'ngrok', ngrokToken: string | null } | null}
+ */
+export function tunnelConfig (vars) {
+  const provider = String(vars?.TUNNEL_PROVIDER || '').trim()
+  if (!provider) return null
+  if (!TUNNEL_PROVIDERS.includes(/** @type {any} */ (provider))) throw fail(`transport: TUNNEL_PROVIDER must be cloudflare or ngrok, not "${provider}"`, 'transport-unknown-provider')
+  const ngrokToken = String(vars.NGROK_AUTHTOKEN || '').trim() || null
+  if (provider === 'ngrok' && !ngrokToken) throw fail('transport: TUNNEL_PROVIDER=ngrok needs NGROK_AUTHTOKEN', 'transport-incomplete')
+  return { provider: /** @type {'cloudflare' | 'ngrok'} */ (provider), ngrokToken }
+}
+
+/** Las URLs públicas que imprime cada túnel al arrancar. */
+export const TUNNEL_URL_RE = {
+  cloudflare: /https:\/\/[a-z0-9-]+\.trycloudflare\.com/,
+  ngrok: /"url":"(https:\/\/[^"]+)"/
+}
+
+/**
+ * @typedef {object} EphemeralOptions
+ * @property {'cloudflare' | 'ngrok'} provider
+ * @property {string | null} [ngrokToken]
+ * @property {string} [dir]       dónde se guardan los objetos (por defecto ~/.dotrino/ephemeral/<pid>)
+ * @property {string} [binDir]    dónde se deja cloudflared (por defecto ~/.dotrino/bin)
+ * @property {number} [ttlMs]
+ * @property {number} [maxBytes]
+ * @property {(msg: string) => void} [log]
+ * @property {(port: number) => Promise<{ url: string, close: () => void }>} [openTunnel]  solo para las pruebas
+ */
+
+/**
+ * El servidor efímero, perezoso: no arranca nada hasta el primer `mailbox()`.
+ * @param {EphemeralOptions} opts
+ */
+export function ephemeralServer (opts) {
+  const ttlMs = opts.ttlMs ?? EPHEMERAL_TTL_MS
+  const maxBytes = opts.maxBytes ?? EPHEMERAL_MAX_BYTES
+  const log = opts.log || (() => {})
+  const dir = opts.dir || path.join(os.homedir(), '.dotrino', 'ephemeral', String(process.pid))
+  const secret = crypto.randomBytes(32)
+  /** @type {Map<string, number>} id → caduca */
+  const objects = new Map()
+  /** @typedef {{ server: http.Server, port: number, tunnel: { url: string, close: () => void } }} Live */
+  /** @type {Live | null} */
+  let live = null
+  /** @type {Promise<Live> | null} */
+  let starting = null
+  /** @type {NodeJS.Timeout | null} */
+  let gcTimer = null
+
+  const tokenFor = (/** @type {string} */ id) => crypto.createHmac('sha256', secret).update(id).digest('hex')
+  const okToken = (/** @type {string} */ id, /** @type {string} */ t) => {
+    const want = Buffer.from(tokenFor(id))
+    const got = Buffer.from(String(t || ''))
+    return got.length === want.length && crypto.timingSafeEqual(got, want)
+  }
+  const fileOf = (/** @type {string} */ id) => path.join(dir, id)
+
+  function gc () {
+    const now = Date.now()
+    for (const [id, exp] of objects) {
+      if (exp <= now) { objects.delete(id); fs.rm(fileOf(id), { force: true }, () => {}) }
+    }
+  }
+
+  /** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
+  function handle (req, res) {
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    const u = new URL(req.url || '/', 'http://x')
+    const m = /^\/(u|f)\/([a-f0-9]{32})$/.exec(u.pathname)
+    if (req.method === 'OPTIONS') { res.setHeader('Access-Control-Allow-Methods', 'GET'); res.writeHead(204).end(); return }
+    if (u.pathname === '/health' && req.method === 'GET') { res.writeHead(200).end('ok'); return }
+    if (!m) { res.writeHead(404).end(); return }
+    const [, kind, id] = m
+    if (kind === 'u' && req.method === 'PUT') {
+      if (!okToken(id, u.searchParams.get('t') || '')) { res.writeHead(403).end(); return }
+      if (objects.has(id)) { res.writeHead(409).end(); return }
+      const len = Number(req.headers['content-length'] || 0)
+      if (len > maxBytes) { res.writeHead(413).end(); return }
+      const tmp = fileOf(id) + '.part'
+      const out = fs.createWriteStream(tmp, { mode: 0o600 })
+      let n = 0
+      req.on('data', (c) => { n += c.length; if (n > maxBytes) { req.destroy(); out.destroy(); fs.rm(tmp, { force: true }, () => {}) } })
+      req.pipe(out)
+      out.on('finish', () => {
+        if (n > maxBytes) return
+        fs.rename(tmp, fileOf(id), (e) => {
+          if (e) { res.writeHead(500).end(); return }
+          objects.set(id, Date.now() + ttlMs)
+          res.writeHead(201).end()
+        })
+      })
+      out.on('error', () => { if (!res.headersSent) res.writeHead(500).end() })
+      return
+    }
+    if (kind === 'f' && req.method === 'GET') {
+      const exp = objects.get(id)
+      if (!exp || exp <= Date.now()) { res.writeHead(404).end(); return }
+      const st = fs.statSync(fileOf(id), { throwIfNoEntry: false })
+      if (!st) { res.writeHead(404).end(); return }
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(st.size), 'cache-control': 'no-store' })
+      fs.createReadStream(fileOf(id)).pipe(res)
+      return
+    }
+    res.writeHead(405).end()
+  }
+
+  /** @returns {Promise<Live>} */
+  async function start () {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const server = http.createServer(handle)
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve(null)) })
+    const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
+    let tunnel
+    try {
+      tunnel = await (opts.openTunnel || ((p) => openTunnel(opts.provider, p, { ngrokToken: opts.ngrokToken, binDir: opts.binDir, log })))(port)
+    } catch (e) {
+      server.close()
+      throw e
+    }
+    log(`[ephemeral] serving through ${opts.provider}: ${tunnel.url}`)
+    gcTimer = setInterval(gc, 10 * 60 * 1000)
+    gcTimer.unref?.()
+    return { server, port, tunnel }
+  }
+
+  /** @returns {Promise<Live>} */
+  async function ensure () {
+    if (live) return live
+    if (!starting) starting = start().then((l) => { live = l; return l }).finally(() => { starting = null })
+    return starting
+  }
+
+  return {
+    /** El buzón para `@dotrino/proxy-client`: una URL para subir (local, con token) y otra para bajar (el túnel). */
+    async mailbox () {
+      const l = await ensure()
+      const id = crypto.randomBytes(16).toString('hex')
+      return {
+        put: `http://127.0.0.1:${l.port}/u/${id}?t=${tokenFor(id)}`,
+        get: `${l.tunnel.url.replace(/\/+$/, '')}/f/${id}`,
+        expires: Date.now() + ttlMs
+      }
+    },
+    /** La URL pública, si ya arrancó. */
+    url: () => live?.tunnel.url || null,
+    close () {
+      if (gcTimer) clearInterval(gcTimer)
+      if (live) { live.tunnel.close(); live.server.close(); live = null }
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+}
+
+/**
+ * Levanta el túnel hacia `port` y espera a que su URL conteste.
+ * @param {'cloudflare' | 'ngrok'} provider
+ * @param {number} port
+ * @param {{ ngrokToken?: string | null, binDir?: string, log?: (m: string) => void }} opts
+ * @returns {Promise<{ url: string, close: () => void }>}
+ */
+export async function openTunnel (provider, port, { ngrokToken, binDir, log = () => {} } = {}) {
+  const local = `http://127.0.0.1:${port}`
+  const [cmd, args] = provider === 'cloudflare'
+    ? [await ensureCloudflared(binDir, log), ['tunnel', '--no-autoupdate', '--url', local]]
+    : ['ngrok', ['http', local, '--authtoken', String(ngrokToken), '--log', 'stdout', '--log-format', 'json']]
+  const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+  const close = () => { try { child.kill() } catch (_) {} }
+  process.once('exit', close)
+  const url = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { close(); reject(fail(`tunnel: ${provider} gave no public URL in ${TUNNEL_WAIT_MS / 1000} s`, 'tunnel-failed')) }, TUNNEL_WAIT_MS)
+    let buf = ''
+    const onData = (/** @type {Buffer} */ d) => {
+      buf = (buf + d.toString()).slice(-8192)
+      const m = TUNNEL_URL_RE[provider].exec(buf)
+      if (m) { clearTimeout(timer); resolve(m[1] || m[0]) }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.once('error', (e) => { clearTimeout(timer); reject(fail(`tunnel: could not start ${cmd}: ${e.message}`, 'tunnel-failed')) })
+    child.once('exit', (code) => { clearTimeout(timer); reject(fail(`tunnel: ${provider} exited (${code}): ${buf.trim().split('\n').slice(-2).join(' · ')}`, 'tunnel-failed')) })
+  })
+  // UN QUICK TUNNEL TARDA unos segundos en contestar después de dar su URL (el DNS): se espera a
+  // que /health conteste, o el primer aviso apuntaría a una URL que todavía no existe.
+  const end = Date.now() + TUNNEL_WAIT_MS
+  for (;;) {
+    try { const r = await fetch(`${url}/health`); if (r.ok) break } catch (_) {}
+    if (Date.now() > end) { close(); throw fail(`tunnel: ${url} does not answer`, 'tunnel-failed') }
+    await new Promise((r) => setTimeout(r, 1500))
+  }
+  child.removeAllListeners('exit')
+  child.once('exit', (code) => log(`[ephemeral] the ${provider} tunnel exited (${code})`))
+  return { url: /** @type {string} */ (url), close }
+}
+
+/**
+ * El binario de cloudflared, bajado una vez y comprobado contra su hash.
+ * @param {string} [binDir]
+ * @param {(m: string) => void} [log]
+ */
+async function ensureCloudflared (binDir = path.join(os.homedir(), '.dotrino', 'bin'), log = () => {}) {
+  const key = `${process.platform}-${process.arch}`
+  const a = CLOUDFLARED.assets[key]
+  if (!a) throw fail(`tunnel: no cloudflared for ${key}`, 'tunnel-failed')
+  const exe = path.join(binDir, `cloudflared-${CLOUDFLARED.version}${process.platform === 'win32' ? '.exe' : ''}`)
+  if (fs.existsSync(exe)) return exe
+  fs.mkdirSync(binDir, { recursive: true })
+  log(`[ephemeral] downloading cloudflared ${CLOUDFLARED.version}`)
+  const res = await fetch(CLOUDFLARED.base + a.file)
+  if (!res.ok) throw fail(`tunnel: could not download cloudflared (${res.status})`, 'tunnel-failed')
+  const bytes = Buffer.from(await res.arrayBuffer())
+  const got = crypto.createHash('sha256').update(bytes).digest('hex')
+  if (got !== a.sha256) throw fail(`tunnel: cloudflared ${CLOUDFLARED.version} does not match its hash`, 'tunnel-failed')
+  const tmp = exe + '.part'
+  if (a.tgz) {
+    const work = fs.mkdtempSync(path.join(binDir, 'cf-'))
+    fs.writeFileSync(path.join(work, a.file), bytes)
+    const { execFileSync } = await import('node:child_process')
+    execFileSync('tar', ['xzf', path.join(work, a.file), '-C', work])
+    fs.renameSync(path.join(work, 'cloudflared'), tmp)
+    fs.rmSync(work, { recursive: true, force: true })
+  } else {
+    fs.writeFileSync(tmp, bytes)
+  }
+  fs.chmodSync(tmp, 0o755)
+  fs.renameSync(tmp, exe)
+  return exe
+}

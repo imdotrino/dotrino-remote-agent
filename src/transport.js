@@ -1,16 +1,21 @@
 /**
  * EL TRANSPORTE DEL PERFIL EN NODE (`dotrino-proxy-client/docs/transporte-del-perfil.md`).
  *
- * El TURN y el buzón son del perfil: van en el cajón `transport` de su bóveda, envuelto a los
- * aparatos con el permiso `transport`. En el navegador lo abre el iframe de identidad; aquí lo
+ * El TURN y el buzón son del perfil: van en el cajón `transport` de su bóveda, envuelto a todos
+ * los aparatos de la cuenta. En el navegador lo abre el iframe de identidad; aquí lo
  * abre el agente con la llave de cifrado de SU enlace (`link.enc`), que es la que el acta tiene
  * apuntada. Las llaves del cajón se quedan en este proceso: al cliente del transporte solo le
  * salen credenciales TURN cortas (`ice`) y URLs firmadas del buzón (`mailbox`), igual que en el
  * navegador (`identity.transport`).
  *
- * Sin el permiso, la bóveda no envuelve el cajón y esto falla con `no-transport-permission`. El
- * pilar lo toma como «sin TURN ni buzón»: sigue por directo y por el proxio hasta 768 KB.
+ * Si la bóveda no da el cajón, esto falla con `no-transport-permission`. El pilar lo toma como
+ * «sin TURN ni buzón»: sigue por directo y por el proxio hasta 768 KB.
+ *
+ * EL BUZÓN PROPIO (ephemeral.js): con `TUNNEL_PROVIDER` en el cajón, el buzón es un servidor de
+ * esta máquina detrás de un túnel, y lo grande se pide aquí (al que lo envía). Sin él, el bucket
+ * del perfil (`MAILBOX_*`).
  */
+import { ephemeralServer, tunnelConfig } from './ephemeral.js'
 import { requestDrawer } from '@dotrino/identity/vault/remote.js'
 import { DEFAULT_PROXY } from '../protocol.js'
 import { pubkeyId } from '@dotrino/identity/capabilities'
@@ -24,7 +29,7 @@ const DRAWER_CACHE_MS = 5 * 60 * 1000
  * La opción `transport` de `@dotrino/proxy-client` para un agente enrolado a una bóveda.
  * Un enlace propio (sin bóveda) no tiene perfil del que sacarlo: devuelve `null` y se dice.
  * @param {AgentLink} link
- * @param {{ requestDrawer?: typeof requestDrawer, openDrawer?: (sealed: any, opts: any) => Promise<Record<string, string>> }} [deps]
+ * @param {{ requestDrawer?: typeof requestDrawer, openDrawer?: (sealed: any, opts: any) => Promise<Record<string, string>>, ephemeral?: typeof ephemeralServer, log?: (m: string) => void }} [deps]
  *   solo para las pruebas: la bóveda de mentira. En producción, los del pilar.
  * @returns {{ ice: () => Promise<any>, mailbox: () => Promise<any> } | null}
  */
@@ -36,6 +41,8 @@ export function linkTransport (link, deps = {}) {
   let cache = null
   /** @type {Promise<Record<string, string>> | null} */
   let pending = null
+  /** @type {{ key: string, server: ReturnType<typeof ephemeralServer> } | null} */
+  let own = null
 
   async function vars () {
     if (cache && Date.now() - cache.at < DRAWER_CACHE_MS) return cache.vars
@@ -74,8 +81,19 @@ export function linkTransport (link, deps = {}) {
       return iceServersFrom(await vars(), { who: await pubkeyId(link.device.publickey) })
     },
     async mailbox () {
+      const v = await vars()
+      const tun = tunnelConfig(v)
+      if (tun) {
+        // Un servidor por configuración: si el perfil cambia de túnel, se cierra el viejo.
+        const key = `${tun.provider}:${tun.ngrokToken || ''}`
+        if (own?.key !== key) {
+          own?.server.close()
+          own = { key, server: (deps.ephemeral || ephemeralServer)({ ...tun, log: deps.log || ((m) => console.log(m)) }) }
+        }
+        return own.server.mailbox()
+      }
       const { mailboxUrlsFrom } = await import('@dotrino/proxy-client')
-      return mailboxUrlsFrom(await vars())
+      return mailboxUrlsFrom(v)
     }
   }
 }

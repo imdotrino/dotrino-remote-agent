@@ -24,6 +24,12 @@ Provee lo común — y **solo** eso:
   de su bóveda con la llave de cifrado de su enlace, y `identityFromLink(link).transport` da lo mismo
   a un cliente Node. Lo recibe todo aparato de la cuenta (identity ≥ 0.144.0); sin TURN ni buzón
   configurados va por directo y por el proxio (hasta 768 KB).
+- **El servidor propio** (`src/ephemeral.js`, `@dotrino/remote-agent/ephemeral`): con
+  `TUNNEL_PROVIDER` (`cloudflare` o `ngrok` + `NGROK_AUTHTOKEN`) en el cajón `transport`, el agente
+  levanta solo un servidor HTTP local y lo saca por un túnel; su buzón es ese servidor en vez de un
+  bucket, y lo grande se pide aquí, al que lo envía. Subir pide un token de un solo objeto; bajar es
+  abierto (va cifrado, el nombre es aleatorio y caduca a las 24 h). `cloudflared` se baja una vez,
+  versión fija y comprobada por su hash; `ngrok` tiene que estar en el PATH.
 - **Autodescubrimiento** de agentes por label (`listVaultDevices` + filtro).
 - **Auditoría** (`sessions.log` JSONL).
 
