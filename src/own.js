@@ -11,12 +11,18 @@
  *   · de quién se acepta: un miembro, y solo si la llave que selló el sobre es SU llave del
  *     acta. El saludo del transporte no autentica; el sobre sí (lo armó quien tiene la privada).
  *
- * El protocolo es el del messenger, tal cual: `{ type: 'DM', mid, text, ts, file? }` y el acuse
+ * El protocolo es el del messenger, tal cual: `{ type: 'DM', mid, text, ts, file?, ctx?, re? }` y el acuse
  * `{ type: 'DM_ACK', id }`. Va sellado con el sobre de persona a persona (`@dotrino/identity/e2e`)
  * y la marca `messenger`, que es la que el messenger abre. Por pubkey, así que si el teléfono
  * está apagado espera en la cola del proxio (24 h, hasta 8 MB) y lo despierta el timbre.
  *
  * Sin estado en disco: lo que llega se le entrega a quien arrancó el agente (`onMessage`).
+ *
+ * RESPONDER A UN MENSAJE (dueño, 2026-12-06: «que pueda responderle en el messenger y que el
+ * terminal sepa coherentemente a qué sesión va la respuesta»). Lo que sale lleva `ctx: { title }`,
+ * de dónde viene (la consola: el messenger lo enseña encima de la burbuja), y la respuesta lleva
+ * `re: <mid>`, el mensaje al que contesta. Quién manda guarda qué era cada `mid`; al teléfono no le
+ * hace falta saber nada más.
  */
 import { samePubkey } from '@dotrino/identity/acta'
 
@@ -28,7 +34,8 @@ export const DM_ACK = 'DM_ACK'
 /**
  * @typedef {{ pub: string, encPub?: string, label?: string, cn?: string, caps?: string[], vault?: string }} Member
  * @typedef {{ name: string, mime: string, data: Uint8Array, w?: number, h?: number }} OwnFile
- * @typedef {{ id: string, from: string, label: string | null, text: string, ts: number, file: OwnFile | null, queued: boolean }} OwnMessage
+ * @typedef {{ id: string, from: string, label: string | null, text: string, ts: number, file: OwnFile | null, queued: boolean, re: string | null }} OwnMessage
+ * @typedef {{ title: string }} OwnContext
  */
 
 /** @type {(code: string, message: string) => Error & { code: string }} */
@@ -55,7 +62,7 @@ export function ownRecipients (acta, myPub) {
  * Lo que llega, ya abierto: un DM válido o null. El archivo viaja como bytes; lo que no tenga
  * la forma se descarta entero (un pie de foto sin la foto no es el mensaje).
  * @param {any} p
- * @returns {{ mid: string, text: string, ts: number, file: OwnFile | null } | null}
+ * @returns {{ mid: string, text: string, ts: number, file: OwnFile | null, re: string | null } | null}
  */
 export function validDm (p) {
   if (!p || p.type !== DM || typeof p.text !== 'string') return null
@@ -71,8 +78,21 @@ export function validDm (p) {
     mid: typeof p.mid === 'string' && p.mid ? p.mid : globalThis.crypto.randomUUID(),
     text: p.text.slice(0, 20000),
     ts: Number(p.ts) || Date.now(),
-    file
+    file,
+    re: typeof p.re === 'string' && p.re && p.re.length <= 64 ? p.re : null
   }
+}
+
+/**
+ * De dónde viene lo que se manda, para enseñarlo encima de la burbuja. Un título vacío no es un
+ * contexto: se lanza, no se manda un `ctx` que el messenger pintaría en blanco.
+ * @param {unknown} ctx @returns {OwnContext | null}
+ */
+export function validCtx (ctx) {
+  if (ctx === undefined || ctx === null) return null
+  const title = typeof ctx === 'object' && typeof (/** @type {any} */ (ctx)).title === 'string' ? (/** @type {any} */ (ctx)).title.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : ''
+  if (!title) throw fail('bad-request', 'send: ctx needs a title')
+  return { title }
 }
 
 /**
@@ -199,7 +219,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     }
     const dm = validDm(payload)
     if (!dm) { warn('own message with an invalid shape: dropped'); return true }
-    try { onMessage?.({ id: dm.mid, from: m.pub, label: m.label || null, text: dm.text, ts: dm.ts, file: dm.file, queued: !!meta.queued }) }
+    try { onMessage?.({ id: dm.mid, from: m.pub, label: m.label || null, text: dm.text, ts: dm.ts, file: dm.file, queued: !!meta.queued, re: dm.re }) }
     catch (e) { warn('onMessage threw: ' + /** @type {Error} */ (e).message) }
     // El acuse sin timbre: el teléfono no tiene que sonar porque la PC dijo «recibido».
     client.sendSealed([m.pub], { type: DM_ACK, id: dm.mid }, { peerEncPub: m.encPub, app: OWN_APP, quiet: true })
@@ -215,10 +235,11 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
    * proxio en vivo (`too-big-for-relay`), sin tope por el canal directo. Por eso se mira aparato
    * por aparato: lo que no cabe en la cola de uno apagado sí sale para otro conectado.
    *
-   * @param {{ text?: string, file?: OwnFile | null, to?: string | null }} msg
+   * @param {{ text?: string, file?: OwnFile | null, to?: string | null, ctx?: OwnContext | null }} msg
    * @returns {Promise<{ id: string, sentTo: Array<{ pub: string, label: string | null }>, failed: Array<{ pub: string, label: string | null, code: string, error: string }> }>}
    */
-  const send = async ({ text = '', file = null, to = null }) => {
+  const send = async ({ text = '', file = null, to = null, ctx = null }) => {
+    const context = validCtx(ctx)
     if (typeof text !== 'string') throw fail('bad-request', 'send: text must be a string')
     if (!text && !file) throw fail('bad-request', 'send: nothing to send (text or file)')
     let all = ownRecipients(acta(), myPub)
@@ -230,6 +251,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     /** @type {Record<string, unknown>} */
     const payload = { type: DM, mid: id, text, ts: Date.now() }
     if (file) payload.file = { name: file.name, mime: file.mime, data: file.data, w: file.w || 0, h: file.h || 0 }
+    if (context) payload.ctx = context
     const sentTo = []
     const failed = []
     for (const m of wanted) {

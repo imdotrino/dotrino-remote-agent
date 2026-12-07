@@ -212,3 +212,16 @@ test('la espera cuenta todo lo que va en camino al mismo aparato (tres videos a 
   assert.deepEqual(waits, [ACK_WAIT_MS + 4 * ACK_WAIT_PER_MB_MS, ACK_WAIT_MS + 7 * ACK_WAIT_PER_MB_MS])
   own.close()
 })
+
+test('responder: lo que sale lleva de dónde viene (ctx) y la respuesta dice a qué contesta (re)', async () => {
+  const client = fakeClient()
+  const got = []
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, onMessage: (m) => got.push(m) })
+  const r = await own.send({ text: 'listo', ctx: { title: '  Login de facturero\n' } })
+  assert.deepEqual(client.sent[0].payload.ctx, { title: 'Login de facturero' })
+  await assert.rejects(own.send({ text: 'x', ctx: { title: '  ' } }), { code: 'bad-request' })
+  await own.handle('tok', { type: 'DM', mid: 'm2', text: 'dale', ts: 5, re: r.id }, { sealed: true, fromPubkey: PHONE.pub, senderEncPub: PHONE.encPub })
+  assert.equal(got[0].re, r.id)
+  assert.equal(validDm({ type: 'DM', text: 'a', re: 'x'.repeat(65) }).re, null)
+  assert.equal(validDm({ type: 'DM', text: 'a' }).re, null)
+})
