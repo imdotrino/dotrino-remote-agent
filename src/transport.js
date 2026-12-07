@@ -50,7 +50,7 @@ export function linkTransport (link, deps = {}) {
         got = await askDrawer({ master: iss, proxy: link.proxy || DEFAULT_PROXY, device: link.device, cert: link.cert, acta: trusted, ns: 'transport' })
       } catch (e) {
         const msg = String(/** @type {any} */ (e)?.message || e)
-        if (/unauthorized/.test(msg)) throw Object.assign(new Error(`this machine does not have the transport permission: give it in the vault (${msg})`), { code: 'no-transport-permission' })
+        if (/unauthorized/.test(msg)) throw Object.assign(new Error(`the vault did not give this machine the transport drawer: it serves it to every device of the account from vaultd 0.202.0 (${msg})`), { code: 'no-transport-permission' })
         throw e
       }
       const [vaultDrawer, { openWrap }, { importEncPrivate }, { sealersOf }] = await Promise.all([
