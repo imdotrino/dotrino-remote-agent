@@ -58,11 +58,12 @@ export function ownMessages({ client, myPub, acta, catchUp, isBlocked, onMessage
     } | undefined;
 }): {
     handle: (from: string | null, payload: any, meta: any) => Promise<boolean>;
-    send: ({ text, file, to, ctx }: {
+    send: ({ text, file, to, ctx, mid }: {
         text?: string;
         file?: OwnFile | null;
         to?: string | null;
         ctx?: OwnContext | null;
+        mid?: string | null;
     }) => Promise<{
         id: string;
         sentTo: Array<{

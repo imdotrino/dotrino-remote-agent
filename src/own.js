@@ -235,11 +235,15 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
    * proxio en vivo (`too-big-for-relay`), sin tope por el canal directo. Por eso se mira aparato
    * por aparato: lo que no cabe en la cola de uno apagado sí sale para otro conectado.
    *
-   * @param {{ text?: string, file?: OwnFile | null, to?: string | null, ctx?: OwnContext | null }} msg
+   * `mid`: el id del mensaje, si quien manda tiene que conocerlo ANTES de que salga (0.47.0): el
+   * terminal apunta de qué consola sale, y mandar a once aparatos tarda más de lo que tarda el dueño en
+   * contestar desde el primero. Sin `mid`, se inventa uno.
+   * @param {{ text?: string, file?: OwnFile | null, to?: string | null, ctx?: OwnContext | null, mid?: string | null }} msg
    * @returns {Promise<{ id: string, sentTo: Array<{ pub: string, label: string | null }>, failed: Array<{ pub: string, label: string | null, code: string, error: string }> }>}
    */
-  const send = async ({ text = '', file = null, to = null, ctx = null }) => {
+  const send = async ({ text = '', file = null, to = null, ctx = null, mid = null }) => {
     const context = validCtx(ctx)
+    if (mid !== null && (typeof mid !== 'string' || !mid || mid.length > 64)) throw fail('bad-request', 'send: mid must be a string of 1 to 64 characters')
     if (typeof text !== 'string') throw fail('bad-request', 'send: text must be a string')
     if (!text && !file) throw fail('bad-request', 'send: nothing to send (text or file)')
     let all = ownRecipients(acta(), myPub)
@@ -247,7 +251,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     if (!all.length) throw fail('no-devices', 'there is no other device in the record to send to')
     const wanted = to ? all.filter((m) => m.pub === to || (m.label || '').toLowerCase() === String(to).toLowerCase()) : all
     if (!wanted.length) throw fail('no-match', `no device in the record matches "${to}"`)
-    const id = globalThis.crypto.randomUUID()
+    const id = mid || globalThis.crypto.randomUUID()
     /** @type {Record<string, unknown>} */
     const payload = { type: DM, mid: id, text, ts: Date.now() }
     if (file) payload.file = { name: file.name, mime: file.mime, data: file.data, w: file.w || 0, h: file.h || 0 }

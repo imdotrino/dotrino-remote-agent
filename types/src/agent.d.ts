@@ -77,11 +77,12 @@ export function startRemoteAgent(opts?: {
         code: "no-record" | "not-in-record" | "missing-cap";
     }>;
     record: () => DotrinoActa | null;
-    sendOwn: ({ text, file, to, ctx }: {
+    sendOwn: ({ text, file, to, ctx, mid }: {
         text?: string;
         file?: OwnFile | null;
         to?: string | null;
         ctx?: OwnContext | null;
+        mid?: string | null;
     }) => Promise<{
         id: string;
         sentTo: Array<{

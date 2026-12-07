@@ -225,3 +225,12 @@ test('responder: lo que sale lleva de dónde viene (ctx) y la respuesta dice a q
   assert.equal(validDm({ type: 'DM', text: 'a', re: 'x'.repeat(65) }).re, null)
   assert.equal(validDm({ type: 'DM', text: 'a' }).re, null)
 })
+
+test('send con mid: el id lo pone quien manda (lo apunta antes de que salga)', async () => {
+  const client = fakeClient()
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false })
+  const r = await own.send({ text: 'x', mid: 'mio-1' })
+  assert.equal(r.id, 'mio-1')
+  assert.equal(client.sent[0].payload.mid, 'mio-1')
+  await assert.rejects(own.send({ text: 'x', mid: 'y'.repeat(65) }), { code: 'bad-request' })
+})
