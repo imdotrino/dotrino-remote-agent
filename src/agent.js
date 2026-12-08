@@ -296,6 +296,14 @@ export async function startRemoteAgent (opts = {}) {
     try {
       if (!opts.client) await via.connect()
       return await new Promise((resolve, reject) => {
+        // UN «NO» DE UNA BÓVEDA NO ES EL DE LA CUENTA (2026-12-07): la petición va a todas las
+        // del acta, y una atrasada niega con «stale-record» un papel más nuevo que su acta
+        // mientras otra al día contesta bien. Un error solo cierra la petición cuando han
+        // fallado todas a las que se escribió; al vencer el plazo, se rechaza con el último.
+        /** @type {number | null} */
+        let expected = null
+        /** @type {string[]} */
+        const errors = []
         // El temporizador se LIMPIA al contestar (y no retiene el bucle de eventos):
         // sin eso, cada consulta al vault dejaba 15 s de espera pendiente y un proceso
         // corto que solo quería preguntar algo se quedaba colgado hasta que vencía.
@@ -304,12 +312,22 @@ export async function startRemoteAgent (opts = {}) {
           if (p?.type === okType) {
             if (!opts.client && !acceptReply({ meta, type: okType, warn })) return
             done(resolve, p)
-          } else if (p?.type === VMSG.ERROR) done(reject, new Error(p.error))
+          } else if (p?.type === VMSG.ERROR) {
+            errors.push(p.error)
+            if (expected !== null && errors.length >= expected) done(reject, new Error(p.error))
+          }
         })
-        const timer = setTimeout(() => done(reject, new Error('timeout')), timeoutMs)
+        const timer = setTimeout(() => done(reject, new Error(errors.length ? errors[errors.length - 1] : 'timeout')), timeoutMs)
         timer.unref?.()
-        if (opts.client) via.sendByPubkey(master, message)
-        else sendToVault(via, { dest: master, acta: /** @type {Parameters<typeof sendToVault>[1]['acta']} */ (/** @type {unknown} */ (link.acta || null)), payload: message, warn }).catch((e) => done(reject, e))
+        if (opts.client) { via.sendByPubkey(master, message); expected = 1 }
+        else {
+          sendToVault(via, { dest: master, acta: /** @type {Parameters<typeof sendToVault>[1]['acta']} */ (/** @type {unknown} */ (link.acta || null)), payload: message, warn })
+            .then((sent) => {
+              expected = Math.max(1, sent?.sealed || 1)
+              if (errors.length >= expected) done(reject, new Error(errors[errors.length - 1]))
+            })
+            .catch((e) => done(reject, e))
+        }
       })
     } finally { if (!opts.client) { try { via.close() } catch (_) {} } }
   }
