@@ -297,8 +297,10 @@ El saludo sale por el proxio, dirigido a la pubkey del agente. En cuanto el agen
 las dos puntas se hablan **por token**, y el pilar sube solo a un canal WebRTC: en la misma
 red los datos de la sesión no salen a internet. Si el canal no sale, sigue por el proxio.
 
-- **En Node hace falta una implementación de WebRTC.** El agente que quiera canal directo
-  declara `@dotrino/webrtc` en sus `optionalDependencies`; sin él, todo sigue por el proxio.
+- **La escalera de transporte va completa (desde 0.51.0).** `@dotrino/remote-agent` trae
+  `@dotrino/webrtc` en sus `optionalDependencies` (WebRTC en Node) y enciende `bluetooth` y `lan`
+  en sus clientes: el agente que lo usa no tiene que declarar nada. Antes se dejaba al agente, y el
+  de la terminal nunca lo declaró: la terminal y la tablet en la misma red se hablaban por internet.
 - **Quién puede negociar un canal directo:** en el agente, solo un token con sesión abierta;
   en el cliente, solo el token que contestó su saludo.
 - Si el agente se reinicia, su token muere: el mensaje sale por su pubkey, el agente

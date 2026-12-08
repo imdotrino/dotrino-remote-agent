@@ -153,7 +153,9 @@ export class RemoteAgentClient {
       // da TURN ni lleva más de 768 KB. Los da la identidad (identity ≥ 0.143.0); sin ella, solo
       // canal directo.
       transport: this.link.id?.transport || null,
-      acceptDirectFrom: (token) => this._directPeers.has(token)
+      acceptDirectFrom: (token) => this._directPeers.has(token),
+      // LA ESCALERA COMPLETA (CLAUDE.md, regla dura 2026-12-08): Bluetooth y red local.
+      bluetooth: true, lan: true
     })
     this.client = client
     // SI EL SALUDO FALLA, SE CIERRA LO QUE SE ABRIÓ. Sin esto, cada intento fallido (la otra

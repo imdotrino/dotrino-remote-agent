@@ -226,7 +226,10 @@ export async function startRemoteAgent (opts = {}) {
     const c = getWebSocketProxyClient({
       url: proxyUrl, autoReconnect: true,
       maxReconnectAttempts: 100000, reconnectDelay: 4000,
-      acceptDirectFrom: (token) => hasSessionFrom(token) || isOwnToken(token)
+      acceptDirectFrom: (token) => hasSessionFrom(token) || isOwnToken(token),
+      // LA ESCALERA COMPLETA (CLAUDE.md, regla dura 2026-12-08): Bluetooth y red local
+      // encendidos; donde no hay con qué (BlueZ solo en Linux), el pilar sigue sin ellos.
+      bluetooth: true, lan: true
     })
     if (transport) c.setTransport(transport)
     await c.connect()
