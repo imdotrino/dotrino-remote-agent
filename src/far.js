@@ -44,7 +44,7 @@ export async function discoverAgents ({ link, dir, kind, state, membersMs = MEMB
   if (!members.length) return []
   if (!state.probe) {
     const { WebSocketProxyClient } = await import('@dotrino/proxy-client')
-    state.probe = new WebSocketProxyClient({ url: cl.proxy, enableWebRTC: false, autoReconnect: true })
+    state.probe = new WebSocketProxyClient({ url: cl.proxy, autoReconnect: true, acceptDirectFrom: () => false })
     await state.probe.connect()
   }
   const found = await probeAgents(/** @type {any} */ (state.probe), members.map((m) => m.sub))
