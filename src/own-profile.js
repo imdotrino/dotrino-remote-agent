@@ -122,9 +122,11 @@ export async function createOwnProfile ({ dir, label, password, ...opts }) {
  * @typedef {object} OwnVault
  * @property {string} profileId
  * @property {string} master                 la pública de la maestra (el `iss` del enlace)
- * @property {(o: { password: string, caps?: string[] }) => Promise<{ invite: string, url: string, expiresInMs: number, nearby: boolean }>} pair
+ * @property {(o: { password: string, account: string, caps?: string[] }) => Promise<{ invite: string, url: string, expiresInMs: number, nearby: boolean }>} pair
  *   abre la maestra y una invitación (anunciada también en la red local y por Bluetooth). Una
  *   nueva sustituye a la anterior. La maestra se cierra al admitir, al cancelar o al caducar.
+ *   `account`: con qué nombre ve la cuenta el aparato que entra (el que el dueño le dio al
+ *   perfil). Obligatorio: sin él la app enseñaba uno de relleno, y uno inventado aquí sería igual.
  * @property {(o: { code: string }) => Promise<{ deviceId: string | null }>} approve
  *   admite al aparato que enseña ese código: sella el acta y cierra la maestra
  * @property {() => Promise<void>} cancel    cierra la invitación y la maestra
@@ -168,11 +170,15 @@ export async function openOwnVault (o) {
   return {
     profileId: id,
     master: vault.master,
-    async pair ({ password, caps }) {
+    async pair ({ password, account, caps }) {
+      // EL NOMBRE DE LA CUENTA viaja en la invitación (`acct`): es lo que el aparato que entra
+      // enseña como nombre del perfil.
+      const name = typeof account === 'string' ? account.trim().slice(0, 40) : ''
+      if (!name) throw Object.assign(new Error('the account name is missing: the device would show a made-up one'), { code: 'no-account-name' })
       await end()
       await mgr.unlock(id, { password })
       try {
-        const r = await vault.startPairing({ scope: PAIR_SCOPE, ...(caps ? { caps } : {}) })
+        const r = await vault.startPairing({ scope: PAIR_SCOPE, account: name, ...(caps ? { caps } : {}) })
         token = r.token
         expiry = setTimeout(() => { end().catch(() => {}) }, r.expiresInMs)
         expiry.unref?.()
@@ -207,10 +213,10 @@ export async function openOwnVault (o) {
  * @param {{ send: (p: object) => unknown }} session
  * @param {any} msg
  * @param {OwnVault | null} vault
- * @param {{ caps: string[] }} o
+ * @param {{ caps: string[], account: string }} o  `account`: el nombre del perfil, con el que el aparato verá la cuenta
  * @returns {boolean}  si el mensaje era de esto
  */
-export function serveVaultRequest (session, msg, vault, { caps }) {
+export function serveVaultRequest (session, msg, vault, { caps, account }) {
   if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('vault-')) return false
   /** @param {{ code?: string, message?: string }} e */
   const failed = (e) => { session.send({ type: 'fail', code: e.code || 'vault-error', message: e.message || String(e) }) }
@@ -219,7 +225,7 @@ export function serveVaultRequest (session, msg, vault, { caps }) {
     return true
   }
   if (msg.type === 'vault-pair') {
-    vault.pair({ password: String(msg.password ?? ''), caps })
+    vault.pair({ password: String(msg.password ?? ''), account, caps })
       .then((r) => session.send({ type: 'vault-invite', ...r })).catch(failed)
   } else if (msg.type === 'vault-approve') {
     vault.approve({ code: String(msg.code ?? '') })

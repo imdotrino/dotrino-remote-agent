@@ -20,9 +20,11 @@ export function createOwnProfile({ dir, label, password, ...opts }: OwnVaultOpts
  * @typedef {object} OwnVault
  * @property {string} profileId
  * @property {string} master                 la pública de la maestra (el `iss` del enlace)
- * @property {(o: { password: string, caps?: string[] }) => Promise<{ invite: string, url: string, expiresInMs: number, nearby: boolean }>} pair
+ * @property {(o: { password: string, account: string, caps?: string[] }) => Promise<{ invite: string, url: string, expiresInMs: number, nearby: boolean }>} pair
  *   abre la maestra y una invitación (anunciada también en la red local y por Bluetooth). Una
  *   nueva sustituye a la anterior. La maestra se cierra al admitir, al cancelar o al caducar.
+ *   `account`: con qué nombre ve la cuenta el aparato que entra (el que el dueño le dio al
+ *   perfil). Obligatorio: sin él la app enseñaba uno de relleno, y uno inventado aquí sería igual.
  * @property {(o: { code: string }) => Promise<{ deviceId: string | null }>} approve
  *   admite al aparato que enseña ese código: sella el acta y cierra la maestra
  * @property {() => Promise<void>} cancel    cierra la invitación y la maestra
@@ -55,13 +57,14 @@ export function openOwnVault(o: OwnVaultOpts): Promise<OwnVault>;
  * @param {{ send: (p: object) => unknown }} session
  * @param {any} msg
  * @param {OwnVault | null} vault
- * @param {{ caps: string[] }} o
+ * @param {{ caps: string[], account: string }} o  `account`: el nombre del perfil, con el que el aparato verá la cuenta
  * @returns {boolean}  si el mensaje era de esto
  */
 export function serveVaultRequest(session: {
     send: (p: object) => unknown;
-}, msg: any, vault: OwnVault | null, { caps }: {
+}, msg: any, vault: OwnVault | null, { caps, account }: {
     caps: string[];
+    account: string;
 }): boolean;
 /** @typedef {import('./link.js').AgentLink} AgentLink */
 /** La carpeta de la bóveda, dentro de la del agente. */
@@ -99,9 +102,12 @@ export type OwnVault = {
     /**
      *   abre la maestra y una invitación (anunciada también en la red local y por Bluetooth). Una
      *   nueva sustituye a la anterior. La maestra se cierra al admitir, al cancelar o al caducar.
+     *   `account`: con qué nombre ve la cuenta el aparato que entra (el que el dueño le dio al
+     *   perfil). Obligatorio: sin él la app enseñaba uno de relleno, y uno inventado aquí sería igual.
      */
     pair: (o: {
         password: string;
+        account: string;
         caps?: string[];
     }) => Promise<{
         invite: string;

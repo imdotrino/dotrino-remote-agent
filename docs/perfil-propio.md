@@ -51,7 +51,7 @@ El perfil propio se hace con **el gestor de perfiles de `vaultd`** (`startVaultM
 | Pieza | Qué | Estado |
 |---|---|---|
 | `@dotrino/vault` | `@dotrino/vault/node` exporta el gestor de perfiles (`startVaultManager`, `openProfiles`, `takeLock`), y `@dotrino/vault/terminal-qr` el QR de terminal. vaultd los reexporta. | hecho, 0.129.0 |
-| `@dotrino/remote-agent` | `/own-profile`: `createOwnProfile`, `openOwnVault` (`pair`, `approve`, `cancel`), `hasOwnProfile` y `serveVaultRequest` (el emparejamiento por el socket local). `startRemoteAgent` abre la bóveda si la carpeta la tiene (`remote.ownVault`). `selfLink` quitado. | hecho, 0.53.0 |
+| `@dotrino/remote-agent` | `/own-profile`: `createOwnProfile`, `openOwnVault` (`pair`, `approve`, `cancel`), `hasOwnProfile` y `serveVaultRequest` (el emparejamiento por el socket local). `startRemoteAgent` abre la bóveda si la carpeta la tiene (`remote.ownVault`). `selfLink` quitado. | hecho, 0.54.0 |
 | `dotrino-terminal` agente | `dotrino-terminal link --own` crea el perfil; `dotrino-terminal pair` enseña el QR y pide el código. Su socket local pasa `vault-*` a `serveVaultRequest`. | hecho, 0.66.0 |
 | `dotrino-terminal` escritorio | Menú Perfil → «Crear perfil propio» y «Emparejar» (QR en la ventana, campo para el código). | pendiente |
 | `dotrino-terminal` PWA | El modo `self` usa el modelo viejo (papel `P ← P` de 24 h, sin acta): se rehace sobre el acta o se quita. | pendiente |

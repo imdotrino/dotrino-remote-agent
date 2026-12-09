@@ -160,7 +160,7 @@ equipo no sirve. `loadLink` reescribe cifrado un enlace en claro de una versión
 Si el enlace existe y no se puede abrir, **lanza** `link-unreadable`: `null` es solo «no
 hay enlace». No protege contra quien ya entra a esta máquina como tu usuario.
 
-### Sin otra bóveda: el agente es la bóveda de su perfil (`/own-profile`, 0.53.0)
+### Sin otra bóveda: el agente es la bóveda de su perfil (`/own-profile`, 0.54.0)
 
 Un agente no tiene por qué depender de otra bóveda. Con `createOwnProfile` corre la suya, dentro
 de su carpeta (`<dir>/vault/`): es el mismo gestor de perfiles de `vaultd`
@@ -175,14 +175,15 @@ if (!hasOwnProfile(dir)) await createOwnProfile({ ...who, label: 'terminal-agent
 
 // `startRemoteAgent` la abre solo si la carpeta la tiene (`remote.ownVault`); a mano:
 const vault = await openOwnVault(who)           // la deja sirviendo, cerrada
-const { url, invite, nearby } = await vault.pair({ password, caps: ['sign', 'terminal'] })
+const { url, invite, nearby } = await vault.pair({ password, account: 'movil', caps: ['sign', 'terminal'] })
+// `account`: el nombre que el dueño le dio al perfil; es el que verá el aparato que entra
 // el aparato escanea `url` (o la descubre cerca) y enseña un código de 6 cifras:
 await vault.approve({ code })                   // sella el acta y vuelve a cerrar la maestra
 ```
 
 `pair` pide la contraseña porque la bóveda firma con la maestra lo que contesta al aparato que
 llega. La maestra se cierra al admitir, con `cancel()` o cuando caduca la invitación. Por el
-socket local del agente se empareja con `serveVaultRequest(session, msg, remote.ownVault, { caps })`
+socket local del agente se empareja con `serveVaultRequest(session, msg, remote.ownVault, { caps, account })`
 (`vault-pair`, `vault-approve`, `vault-cancel`). Diseño:
 [`docs/perfil-propio.md`](docs/perfil-propio.md). Reemplaza a `selfLink` (una cuenta de un solo
 aparato, en la que no podía entrar nadie más), que se quitó.

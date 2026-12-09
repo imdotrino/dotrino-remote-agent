@@ -57,7 +57,8 @@ test('perfil propio: crear, emparejar un aparato y saludarse', { skip: !haveProx
   const vault = await openOwnVault(opts(dir))
   try {
     assert.equal(vault.master, link.iss, 'the agent link points at its own vault')
-    await assert.rejects(vault.pair({ password: 'otra otra otra otra' }), (e) => /** @type {any} */ (e).code === 'WRONG_PASSWORD')
+    await assert.rejects(vault.pair({ password: PASSWORD, account: '  ' }), (e) => /** @type {any} */ (e).code === 'no-account-name')
+    await assert.rejects(vault.pair({ password: 'otra otra otra otra', account: 'movil' }), (e) => /** @type {any} */ (e).code === 'WRONG_PASSWORD')
     assert.equal(vault.pairing(), false)
     await assert.rejects(vault.approve({ code: '123456' }), (e) => /** @type {any} */ (e).code === 'no-pairing')
   } finally { vault.close() }
@@ -70,7 +71,7 @@ test('perfil propio: crear, emparejar un aparato y saludarse', { skip: !haveProx
     assert.ok(remote.ownVault, 'startRemoteAgent opens the own vault')
     /** @param {object} msg @returns {Promise<any>} */
     const ask = (msg) => new Promise((resolve) => {
-      assert.ok(serveVaultRequest({ send: resolve }, msg, remote.ownVault, { caps: ['sign', 'terminal'] }))
+      assert.ok(serveVaultRequest({ send: resolve }, msg, remote.ownVault, { caps: ['sign', 'terminal'], account: 'movil' }))
     })
     const inv = await ask({ type: 'vault-pair', password: PASSWORD })
     assert.equal(inv.type, 'vault-invite')
@@ -103,14 +104,29 @@ test('perfil propio: crear, emparejar un aparato y saludarse', { skip: !haveProx
       const s = /** @type {any} */ (await sessionUp)
       assert.equal(s.device, phone.device.publickey)
     } finally { await c.close() }
+
+    // EL NOMBRE DE LA CUENTA viaja en la invitación: el aparato que entra lo ve como nombre del
+    // perfil (sin él, la app ponía uno de relleno). Se mira con el enrolamiento del pilar, que
+    // es el que usan las apps y devuelve `account`.
+    const { parseInvite } = await import('@dotrino/vault/invite')
+    const { enrollDevice } = await import('@dotrino/identity/vault/remote.js')
+    const { makeDeviceKey } = await import('@dotrino/identity/capabilities')
+    const inv2 = await ask({ type: 'vault-pair', password: PASSWORD })
+    /** @type {string | null} */
+    let code2 = null
+    const tabletP = enrollDevice({ qr: parseInvite(inv2.invite), device: await makeDeviceKey({ label: 'tablet' }), label: 'tablet', onChallenge: (/** @type {any} */ c) => { code2 = c.code ?? c } })
+    const t1 = Date.now()
+    while (!code2 && Date.now() - t1 < 30_000) await new Promise((r) => setTimeout(r, 50))
+    assert.equal((await ask({ type: 'vault-approve', code: code2 })).type, 'vault-approved')
+    assert.equal((await tabletP).account, 'movil')
   } finally { remote.close() }
 })
 
 test('serveVaultRequest: sin bóveda propia lo dice, y lo que no es suyo no lo toca', () => {
   /** @type {any[]} */
   const sent = []
-  assert.equal(serveVaultRequest({ send: (p) => sent.push(p) }, { type: 'own-send' }, null, { caps: [] }), false)
-  assert.equal(serveVaultRequest({ send: (p) => sent.push(p) }, { type: 'vault-pair', password: 'x' }, null, { caps: [] }), true)
+  assert.equal(serveVaultRequest({ send: (p) => sent.push(p) }, { type: 'own-send' }, null, { caps: [], account: 'x' }), false)
+  assert.equal(serveVaultRequest({ send: (p) => sent.push(p) }, { type: 'vault-pair', password: 'x' }, null, { caps: [], account: 'x' }), true)
   assert.equal(sent[0].type, 'fail')
   assert.equal(sent[0].code, 'no-own-profile')
 })
