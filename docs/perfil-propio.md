@@ -1,7 +1,9 @@
 # Un agente con perfil propio: él es la bóveda de su perfil
 
 > Decidido por el dueño el 2026-12-07: *«no se debe depender del vault»*, y *«el método es el
-> mismo, solo cambia quién es el vault»*. Estado: **diseño, sin implementar**.
+> mismo, solo cambia quién es el vault»*. Estado: **hecho en Node** (vault 0.129.0, remote-agent
+> 0.53.0, terminal-agent 0.65.0). Falta la app de escritorio, la PWA y comprobar el lado del
+> teléfono (tabla de abajo).
 
 ## Qué cambia
 
@@ -30,27 +32,29 @@ el QR.
 
 ## Llaves separadas (la maestra tiene dos trabajos)
 
-El perfil propio se hace con **el núcleo de la bóveda** (`startVault` de `lib/src/core/vault.js`),
-no con un atajo:
+El perfil propio se hace con **el gestor de perfiles de `vaultd`** (`startVaultManager` de
+`@dotrino/vault/node`, que levanta el núcleo con la plataforma de Node), no con un atajo:
 
 - **Maestra sellada con la contraseña del perfil.** Solo se abre para emparejar o cambiar el acta.
-  Admitir ya exige estar delante del terminal (teclear el código), así que pedir la contraseña no
-  frena nada.
+  Se abre al abrir la invitación (la bóveda firma con ella lo que contesta al aparato que llega) y
+  se cierra al admitir, al cancelar o al caducar la invitación. Admitir ya exige estar delante del
+  terminal (teclear el código), así que pedir la contraseña no frena nada.
 - **Llave de comunicación** del núcleo para servir desatendido, como en vaultd.
-- **La llave del agente** entra al acta en la génesis, junto a la de comunicación (la bóveda ya crea
-  la suya así). Es la creación del perfil, no un alta: un aparato que llega después sigue
-  necesitando invitación.
+- **La llave del agente** entra al acta al crear el perfil, con `sign`, por la misma puerta que
+  cualquier aparato (invitación + código), con las dos puntas en el mismo proceso. Así no hay un
+  camino aparte para la génesis. Un aparato que llega después sigue necesitando invitación.
 
 `selfLink` (una llave que es a la vez raíz y firma de todo) queda reemplazado y se quita.
 
 ## Trabajo, por pieza
 
-| Pieza | Qué |
-|---|---|
-| `@dotrino/vault` | Exportar la plataforma de Node (`nodePlatform`, hoy en `dotrino-vault/src/platform.js`, solo para el daemon) como `@dotrino/vault/node`, para que un agente levante el núcleo dentro de su proceso. vaultd la importa desde ahí. |
-| `@dotrino/remote-agent` | `ownProfile({ dir, label, password })`: crea o abre el perfil con el núcleo, y la llave del agente entra en la génesis. `pair()` abre la invitación y devuelve la cadena; `approve(code)`. `identityFromLink` lo sirve como un enlace normal. Quitar `selfLink`. «Descubrir» en `enroll` (`discoverNearby`) para la dirección contraria. |
-| `dotrino-terminal` agente | `dotrino-terminal pair` (QR + invitación + pide el código) y `--own-profile` al arrancar. |
-| `dotrino-terminal` escritorio | Menú Perfil → «Crear perfil propio» y «Emparejar» (QR en la ventana, campo para el código). |
-| `dotrino-terminal` PWA | El modo `self` usa el modelo viejo (papel `P ← P` de 24 h, sin acta): se rehace sobre el acta o se quita. |
-| `dotrino-native` / app Dotrino | Comprobar que escanear una invitación de un agente crea un perfil nuevo en el aparato (multi-perfil) y no pisa el actual. |
-| `dotrino-test` | Smoke: agente con perfil propio + otro aparato que entra por la invitación y abre una shell. |
+| Pieza | Qué | Estado |
+|---|---|---|
+| `@dotrino/vault` | `@dotrino/vault/node` exporta el gestor de perfiles (`startVaultManager`, `openProfiles`, `takeLock`), y `@dotrino/vault/terminal-qr` el QR de terminal. vaultd los reexporta. | hecho, 0.129.0 |
+| `@dotrino/remote-agent` | `/own-profile`: `createOwnProfile`, `openOwnVault` (`pair`, `approve`, `cancel`), `hasOwnProfile` y `serveVaultRequest` (el emparejamiento por el socket local). `startRemoteAgent` abre la bóveda si la carpeta la tiene (`remote.ownVault`). `selfLink` quitado. | hecho, 0.53.0 |
+| `dotrino-terminal` agente | `dotrino-terminal link --own` crea el perfil; `dotrino-terminal pair` enseña el QR y pide el código. Su socket local pasa `vault-*` a `serveVaultRequest`. | hecho, 0.65.0 |
+| `dotrino-terminal` escritorio | Menú Perfil → «Crear perfil propio» y «Emparejar» (QR en la ventana, campo para el código). | pendiente |
+| `dotrino-terminal` PWA | El modo `self` usa el modelo viejo (papel `P ← P` de 24 h, sin acta): se rehace sobre el acta o se quita. | pendiente |
+| `dotrino-native` / app Dotrino | Comprobar que escanear una invitación de un agente crea un perfil nuevo en el aparato (multi-perfil) y no pisa el actual. | pendiente de probar |
+| `dotrino-remote-agent` «Descubrir» | `discoverNearby` en `enroll`, para la dirección contraria. | pendiente |
+| `dotrino-test` | Smoke con dos contenedores. Hoy lo cubre `test/own-profile.test.js` de remote-agent contra el proxio local. | pendiente |

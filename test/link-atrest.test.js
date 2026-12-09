@@ -11,7 +11,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { makeDeviceKey } from '@dotrino/identity/capabilities'
-import { saveLink, loadLink, selfLink } from '../src/link.js'
+import { saveLink, loadLink } from '../src/link.js'
 
 const sample = async () => ({ device: await makeDeviceKey({ label: 'bot' }), cert: { seq: 1 }, iss: '{"kty":"EC"}', label: 'bot', at: 1 })
 
@@ -45,7 +45,7 @@ test('sin enlace es null; un enlace que no se puede abrir LANZA', async () => {
   const b = await mkdtemp(path.join(tmpdir(), 'ra-atrest-'))
   try {
     assert.equal(loadLink(a), null)
-    await selfLink({ dir: a })
+    saveLink(a, await sample())
     // Copiado a otra carpeta (otro salt = otra máquina, a efectos del cifrado).
     fs.copyFileSync(path.join(a, 'link.json'), path.join(b, 'link.json'))
     assert.throws(() => loadLink(b), (e) => e.code === 'link-unreadable')

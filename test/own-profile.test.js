@@ -1,0 +1,101 @@
+/**
+ * EL AGENTE ES LA BÓVEDA DE SU PERFIL (docs/perfil-propio.md). Contra un proxio de verdad (el
+ * del repo hermano `dotrino-proxy`, en un puerto local):
+ *   · crear el perfil deja al agente en su propia acta, con `sign`, y su enlace con esa bóveda;
+ *   · una contraseña que no vale no deja nada a medias, y no se crea encima de un enlace;
+ *   · emparejar pide la contraseña, el código lo trae el aparato que llega, y al admitirlo la
+ *     maestra se vuelve a cerrar;
+ *   · los dos se saludan: el aparato nuevo tiene `sign` + `terminal` y el agente, `sign`.
+ */
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { createOwnProfile, openOwnVault, hasOwnProfile, serveVaultRequest, OWN_VAULT_DIR } from '../src/own-profile.js'
+import { startRemoteAgent } from '../src/agent.js'
+import { enroll, identityFromLink } from '../src/link.js'
+import { canGreet, missingCaps } from '../src/membership.js'
+
+const require = createRequire(import.meta.url)
+const proxyServer = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'dotrino-proxy', 'server.js')
+const haveProxy = fs.existsSync(proxyServer)
+const PASSWORD = 'caballo bateria grapa'
+
+/** @type {any} */
+let proxy
+let proxyUrl = ''
+let tmp = ''
+before(async () => {
+  if (!haveProxy) return
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-own-'))
+  // La base del proxio, fuera del repo.
+  process.env.PROXY_DB_FILE = path.join(tmp, 'proxy-data.db')
+  proxy = require(proxyServer)
+  proxyUrl = `ws://127.0.0.1:${await proxy.start(0)}`
+})
+after(async () => {
+  try { await proxy?.stop() } catch (_) {}
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true })
+})
+
+const opts = (/** @type {string} */ dir) => ({ dir, product: 'remote-agent-test', version: '0.0.0', proxyUrl, log: () => {} })
+
+test('perfil propio: crear, emparejar un aparato y saludarse', { skip: !haveProxy && 'needs ../dotrino-proxy (sibling checkout)', timeout: 120_000 }, async () => {
+  const dir = path.join(tmp, 'agent')
+
+  await assert.rejects(createOwnProfile({ ...opts(dir), label: 'terminal-agent', password: 'corta' }), (e) => /** @type {any} */ (e).code === 'PASSWORD_TOO_SHORT')
+  assert.equal(fs.existsSync(path.join(dir, OWN_VAULT_DIR)), false, 'a failed create leaves no vault behind')
+
+  const link = await createOwnProfile({ ...opts(dir), label: 'terminal-agent', password: PASSWORD })
+  assert.ok(hasOwnProfile(dir))
+  await assert.rejects(createOwnProfile({ ...opts(dir), label: 'terminal-agent', password: PASSWORD }), (e) => /** @type {any} */ (e).code === 'already-linked')
+
+  const vault = await openOwnVault(opts(dir))
+  try {
+    assert.equal(vault.master, link.iss, 'the agent link points at its own vault')
+    await assert.rejects(vault.pair({ password: 'otra otra otra otra' }), (e) => /** @type {any} */ (e).code === 'WRONG_PASSWORD')
+    assert.equal(vault.pairing(), false)
+    await assert.rejects(vault.approve({ code: '123456' }), (e) => /** @type {any} */ (e).code === 'no-pairing')
+  } finally { vault.close() }
+
+  // El agente corre la bóveda él solo, y el emparejamiento llega por su socket local.
+  const remote = await startRemoteAgent({ dir, proxyUrl, quiet: true, product: 'remote-agent-test', version: '0.0.0', needs: ['terminal'], onSession: () => {} })
+  try {
+    assert.ok(remote.ownVault, 'startRemoteAgent opens the own vault')
+    /** @param {object} msg @returns {Promise<any>} */
+    const ask = (msg) => new Promise((resolve) => {
+      assert.ok(serveVaultRequest({ send: resolve }, msg, remote.ownVault, { caps: ['sign', 'terminal'] }))
+    })
+    const inv = await ask({ type: 'vault-pair', password: PASSWORD })
+    assert.equal(inv.type, 'vault-invite')
+    assert.ok(inv.invite && inv.url.startsWith('https://'))
+    /** @type {string | null} */
+    let code = null
+    const phoneP = enroll({ qr: inv.invite, dir: path.join(tmp, 'phone'), label: 'phone', onChallenge: (c) => { code = c.code }, timeoutMs: 60_000 })
+    const t0 = Date.now()
+    while (!code && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 50))
+    assert.ok(code, 'the arriving device shows its code')
+    const r = await ask({ type: 'vault-approve', code })
+    assert.equal(r.type, 'vault-approved')
+    assert.ok(r.deviceId)
+    assert.equal(remote.ownVault?.pairing(), false, 'admitting closes the invitation (and the master key)')
+    const phone = await phoneP
+
+    const { acta } = await identityFromLink(link, { dir }).listVaultDevices()
+    assert.ok(canGreet(acta, phone.device.publickey), 'the agent greets the new device')
+    assert.deepEqual(missingCaps(acta, phone.device.publickey, ['terminal']), [])
+    assert.ok(canGreet(acta, link.device.publickey), 'the new device greets the agent')
+  } finally { remote.close() }
+})
+
+test('serveVaultRequest: sin bóveda propia lo dice, y lo que no es suyo no lo toca', () => {
+  /** @type {any[]} */
+  const sent = []
+  assert.equal(serveVaultRequest({ send: (p) => sent.push(p) }, { type: 'own-send' }, null, { caps: [] }), false)
+  assert.equal(serveVaultRequest({ send: (p) => sent.push(p) }, { type: 'vault-pair', password: 'x' }, null, { caps: [] }), true)
+  assert.equal(sent[0].type, 'fail')
+  assert.equal(sent[0].code, 'no-own-profile')
+})

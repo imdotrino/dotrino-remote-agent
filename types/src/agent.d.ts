@@ -100,6 +100,7 @@ export function startRemoteAgent(opts?: {
         pub: string;
         label: string | null;
     }[];
+    ownVault: import("./own-profile.js").OwnVault | null;
     close: () => void;
 }>;
 /** Sesión cifrada con un dispositivo cliente. La app recibe esto en `onSession`. */

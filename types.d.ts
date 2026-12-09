@@ -62,6 +62,29 @@ declare module '@dotrino/vault/atrest' {
 
 declare module '@dotrino/vault/invite' {
   export function parseInvite (text: string): { sn?: string, iss?: string, conn?: unknown } & Record<string, unknown>
+  export function encodeInvite (qr: object): string
+  export function inviteUrl (qr: object): string
+}
+
+// Lo que usa `src/own-profile.js` del gestor de perfiles de vaultd (`@dotrino/vault` >= 0.129.0).
+declare module '@dotrino/vault/node' {
+  export interface ProfileVault {
+    master: string
+    startPairing (o?: { caps?: string[] }): Promise<{ token: string, qr: object, expiresInMs: number, nearby?: boolean }>
+    stopPairing (token: string): void
+    approveDevice (code: string): Promise<{ deviceId?: string } | null>
+  }
+  export interface VaultManager {
+    add (name: string): Promise<{ id: string }>
+    addDoor (id: string, spec: { kind: 'password', password: string }): Promise<unknown>
+    get (id: string): ProfileVault
+    list (): Array<{ id: string }>
+    unlock (id: string, creds: { password: string }): Promise<unknown>
+    lock (id: string): Promise<unknown>
+    close (): void
+  }
+  export function startVaultManager (o: { root: string, product: string, version: string, proxyUrl?: string, log?: (...a: any[]) => void }): Promise<VaultManager>
+  export function takeLock (dir: string): { release (): void }
 }
 
 declare module '@dotrino/vault/service' {

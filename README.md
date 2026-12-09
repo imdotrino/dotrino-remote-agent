@@ -48,7 +48,7 @@ Provee lo común — y **solo** eso:
 | `@dotrino/remote-agent` | isomórfico | `e2e` (`makeEphemeral`/`deriveKey`/`seal`/`open`) + constantes de protocolo |
 | `@dotrino/remote-agent/agent` | Node | `startRemoteAgent(opts)` |
 | `@dotrino/remote-agent/client` | navegador | `RemoteAgentClient` |
-| `@dotrino/remote-agent/link` | Node | `enroll`, `enrollInteractive` (pregunta la invitación en la terminal, 0.35.0), `selfLink`, `isSelfLink`, `loadLink`, `saveLink`, `dataDir`, `parseQr`, `identityFromLink`, `clientLink`, `renewLink` |
+| `@dotrino/remote-agent/link` | Node | `enroll`, `enrollInteractive` (pregunta la invitación en la terminal, 0.35.0), `loadLink`, `saveLink`, `dataDir`, `parseQr`, `identityFromLink`, `clientLink`, `renewLink` |
 | `@dotrino/remote-agent/discover` | navegador | `listAgentsByLabel`, `probeAgents` |
 | `@dotrino/remote-agent/update` | Node | `startSelfUpdate`, `vaultHooks`: el agente se actualiza solo (CONVENCIONES §15) y se reinicia cuando está libre (0.36.0; necesita `@dotrino/update`) |
 | `@dotrino/remote-agent/instances` | Node | `resolveInstance`, `listInstances`, `lockInstance`, `instancesRoot` |
@@ -160,17 +160,32 @@ equipo no sirve. `loadLink` reescribe cifrado un enlace en claro de una versión
 Si el enlace existe y no se puede abrir, **lanza** `link-unreadable`: `null` es solo «no
 hay enlace». No protege contra quien ya entra a esta máquina como tu usuario.
 
-### Sin bóveda: identidad propia (`selfLink`)
+### Sin otra bóveda: el agente es la bóveda de su perfil (`/own-profile`, 0.53.0)
 
-Un agente no tiene por qué exigir una bóveda. `selfLink({ label, dir })` crea las llaves
-del aparato (firma y cifrado) y un acta de génesis autofirmada donde él es el único
-miembro: una cuenta de un solo aparato, la misma forma que «este dispositivo es bóveda»
-en el navegador. `identityFromLink` la sirve igual (`signData` lleva la cadena `[génesis]`
-y `verifySignedFor` la acepta); lo que pregunta a una bóveda lanza `no-vault`.
+Un agente no tiene por qué depender de otra bóveda. Con `createOwnProfile` corre la suya, dentro
+de su carpeta (`<dir>/vault/`): es el mismo gestor de perfiles de `vaultd`
+(`@dotrino/vault/node` ≥ 0.129.0, que pide también `@dotrino/store` instalado), con la maestra sellada con una contraseña. El agente entra en
+su propia acta con `sign`, y su enlace queda como el de cualquier agente enrolado.
 
-Emparejarlo después con una bóveda (`enroll`) le da **una llave nueva** y sobrescribe el
-enlace: una llave vive en una sola cuenta. Si la dirección o el nombre del agente salen de
-la llave, cambian al emparejar.
+```js
+import { createOwnProfile, openOwnVault, hasOwnProfile } from '@dotrino/remote-agent/own-profile'
+
+const who = { dir, product: 'terminal-agent', version: VERSION }
+if (!hasOwnProfile(dir)) await createOwnProfile({ ...who, label: 'terminal-agent', password })
+
+// `startRemoteAgent` la abre solo si la carpeta la tiene (`remote.ownVault`); a mano:
+const vault = await openOwnVault(who)           // la deja sirviendo, cerrada
+const { url, invite, nearby } = await vault.pair({ password, caps: ['sign', 'terminal'] })
+// el aparato escanea `url` (o la descubre cerca) y enseña un código de 6 cifras:
+await vault.approve({ code })                   // sella el acta y vuelve a cerrar la maestra
+```
+
+`pair` pide la contraseña porque la bóveda firma con la maestra lo que contesta al aparato que
+llega. La maestra se cierra al admitir, con `cancel()` o cuando caduca la invitación. Por el
+socket local del agente se empareja con `serveVaultRequest(session, msg, remote.ownVault, { caps })`
+(`vault-pair`, `vault-approve`, `vault-cancel`). Diseño:
+[`docs/perfil-propio.md`](docs/perfil-propio.md). Reemplaza a `selfLink` (una cuenta de un solo
+aparato, en la que no podía entrar nadie más), que se quitó.
 
 ### Dónde vive el enlace: `~/.dotrino/agent/<tipo>/<nombre>/` (el estándar)
 

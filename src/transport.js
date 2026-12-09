@@ -35,7 +35,7 @@ const DRAWER_CACHE_MS = 5 * 60 * 1000
  */
 export function linkTransport (link, deps = {}) {
   const askDrawer = deps.requestDrawer || requestDrawer
-  if (link?.self === true || !link?.cert || !link?.iss) return null
+  if (!link?.cert || !link?.iss) return null
   const iss = /** @type {string} */ (link.iss)
   /** @type {{ vars: Record<string, string>, at: number } | null} */
   let cache = null

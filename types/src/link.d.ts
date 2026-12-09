@@ -6,8 +6,8 @@
  * @typedef {{ seq?: number, exp?: number } & Record<string, unknown>} AgentCert
  */
 /**
- * El enlace de esta máquina con su cuenta (`link.json`). Con bóveda: `device`, `enc`, `cert`,
- * `iss`, `proxy`. Propio (`self: true`): `device`, `enc` y su génesis en `sealerChain`.
+ * El enlace de esta máquina con su cuenta (`link.json`): `device`, `enc`, `cert`, `iss`, `proxy`.
+ * La bóveda puede ser otra máquina o el propio agente (`own-profile.js`): el enlace es el mismo.
  * @typedef {object} AgentLink
  * @property {{ publickey: string, privateJwk: JsonWebKey }} device
  * @property {{ publickey?: string, privateJwk?: JsonWebKey } & Record<string, unknown>} [enc]
@@ -17,7 +17,6 @@
  * @property {string} [label]
  * @property {string} [ns]
  * @property {number} [at]
- * @property {boolean} [self]
  * @property {DotrinoActa[]} [sealerChain]
  * @property {DotrinoActa} [acta]     el acta de confianza (solo si `actaTrusted`)
  * @property {boolean} [actaTrusted]
@@ -107,27 +106,6 @@ export function enrollInteractive({ dir, label, input, output }: {
     output?: NodeJS.WritableStream;
 }): Promise<AgentLink>;
 /**
- * UNA IDENTIDAD PROPIA, SIN BÓVEDA. El aparato cumple el rol cuando no hay pieza dedicada:
- * crea sus llaves (firma y cifrado) y un acta de génesis autofirmada donde él es el único
- * miembro. Es una cuenta de un solo aparato, igual que «este dispositivo es bóveda» en el
- * navegador: `verifySignedFor` la acepta sin saber nada más, porque la raíz de toda cuenta
- * es un acta autofirmada.
- *
- * El enlace queda `{ device, enc, label, self: true, sealerChain: [génesis], at }`, sin
- * `cert` ni `iss`.
- *
- * EMPAREJARLO DESPUÉS CAMBIA LA LLAVE, a propósito (dueño, 2026-11-04): `enroll` crea otra y
- * sobrescribe este enlace. Una llave está en UNA sola cuenta. Si entrara a una bóveda con la
- * misma, seguiría siendo la raíz de su génesis y podría entrar igual a otras bóvedas.
- *
- * @param {{ label?: string, dir?: string }} [args]
- * @returns {Promise<AgentLink>}
- */
-export function selfLink({ label, dir }?: {
-    label?: string;
-    dir?: string;
-}): Promise<AgentLink>;
-/**
  * La IDENTIDAD de un agente a partir de su enlace: lo que un cliente del ecosistema
  * espera como `link.id` (`RemoteAgentClient`, `ContentClient`, `listAgentsByLabel`) —
  * `me.publickey`, `signData`, `listVaultDevices`, `getVaultCert`, `vaultStatus`— pero
@@ -207,7 +185,7 @@ export function renewLink(link: AgentLink, { dir, force }?: {
  *
  * @param {AgentLink} link
  * @param {{ dir?: string }} [opts]
- * @returns {Promise<{ ok: boolean, seq?: number, reason?: string, self?: boolean }>}
+ * @returns {Promise<{ ok: boolean, seq?: number, reason?: string }>}
  */
 export function refreshChain(link: AgentLink, { dir }?: {
     dir?: string;
@@ -215,7 +193,6 @@ export function refreshChain(link: AgentLink, { dir }?: {
     ok: boolean;
     seq?: number;
     reason?: string;
-    self?: boolean;
 }>;
 /**
  * El enlace como lo esperan `ContentClient.connect({ link })` y `RemoteAgentClient`.
@@ -230,7 +207,6 @@ export function clientLink(link: AgentLink, opts?: {
     iss: string | undefined;
     proxy: string;
 };
-export function isSelfLink(link: AgentLink | null | undefined): boolean;
 export { RENEW_BEFORE_MS };
 declare namespace _default {
     export { dataDir };
@@ -239,8 +215,6 @@ declare namespace _default {
     export { parseQr };
     export { enroll };
     export { enrollInteractive };
-    export { selfLink };
-    export { isSelfLink };
     export { identityFromLink };
     export { clientLink };
     export { renewLink };
@@ -260,8 +234,8 @@ export type AgentCert = {
     exp?: number;
 } & Record<string, unknown>;
 /**
- * El enlace de esta máquina con su cuenta (`link.json`). Con bóveda: `device`, `enc`, `cert`,
- * `iss`, `proxy`. Propio (`self: true`): `device`, `enc` y su génesis en `sealerChain`.
+ * El enlace de esta máquina con su cuenta (`link.json`): `device`, `enc`, `cert`, `iss`, `proxy`.
+ * La bóveda puede ser otra máquina o el propio agente (`own-profile.js`): el enlace es el mismo.
  */
 export type AgentLink = {
     device: {
@@ -281,7 +255,6 @@ export type AgentLink = {
     label?: string | undefined;
     ns?: string | undefined;
     at?: number | undefined;
-    self?: boolean | undefined;
     sealerChain?: import("./shapes.js").DotrinoActa[] | undefined;
     /**
      * el acta de confianza (solo si `actaTrusted`)

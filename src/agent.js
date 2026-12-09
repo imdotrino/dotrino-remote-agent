@@ -26,6 +26,7 @@ import { sealersOf, memberCan, checkVaultReply } from '@dotrino/identity/acta'
 import { sendToVault, acceptReply } from '@dotrino/identity/vault-seal'
 import { adoptRecord } from './record.js'
 import { canGreet, missingCaps } from './membership.js'
+import { hasOwnProfile, openOwnVault } from './own-profile.js'
 import { installNodeGlobals } from '../node-globals.js'
 import { makeEphemeral, deriveKey, seal, open } from '../e2e.js'
 import { makeCatchUp, makeThrottle } from './catch-up.js'
@@ -189,6 +190,29 @@ export async function startRemoteAgent (opts = {}) {
   if (!loaded?.device?.privateJwk || !loaded?.cert || !loaded?.iss) {
     throw new Error('this machine is not linked: enroll your agent first')
   }
+  /**
+   * LA BÓVEDA DEL PERFIL PROPIO (`own-profile.js`), si esta carpeta la tiene: el agente es la
+   * bóveda de su perfil. Corre en este proceso mientras vive el agente, y se abre ANTES de
+   * conectar, porque el agente le pregunta (acta, papel) al arrancar.
+   */
+  const ownVault = !opts.link && hasOwnProfile(dir)
+    ? await openOwnVault({
+      dir, product: opts.product || 'remote-agent', version: opts.version || PKG_VERSION, proxyUrl: opts.proxyUrl,
+      log: opts.quiet ? () => {} : (/** @type {any[]} */ ...a) => console.log('[remote-agent]', ...a)
+    })
+    : null
+  try {
+    return await runRemoteAgent(opts, dir, loaded, ownVault)
+  } catch (e) { ownVault?.close(); throw e }
+}
+
+/**
+ * @param {Parameters<typeof startRemoteAgent>[0]} opts
+ * @param {string} dir
+ * @param {import('./link.js').AgentLink} loaded
+ * @param {import('./own-profile.js').OwnVault | null} ownVault
+ */
+async function runRemoteAgent (opts = {}, dir, loaded, ownVault) {
   const link = loaded
   const MY_DECL = declare({
     product: opts.product || 'remote-agent', version: opts.version || PKG_VERSION,
@@ -697,6 +721,7 @@ export async function startRemoteAgent (opts = {}) {
     if (net) net.stop().catch(() => {})
     for (const s of sessions.values()) s.close()
     try { client.close() } catch {}
+    ownVault?.close()
   }
 
   // AUTO-BORRADO al ser REVOCADA: la bóveda envía un REVOKED FIRMADO por la maestra
@@ -795,7 +820,7 @@ export async function startRemoteAgent (opts = {}) {
   }
   if (opts.onReady) { try { opts.onReady({ machine: myPub, machineId: myId, master }) } catch (_) {} }
 
-  return { machine: myPub, machineId: myId, master, client, reportIncident, isBlocked: (/** @type {string} */ pub) => blockedSet.has(pub), checkCap, record: trustedActa, sendOwn: own.send, ownDevices: own.devices, close: stop }
+  return { machine: myPub, machineId: myId, master, client, reportIncident, isBlocked: (/** @type {string} */ pub) => blockedSet.has(pub), checkCap, record: trustedActa, sendOwn: own.send, ownDevices: own.devices, ownVault, close: stop }
 }
 
 export default { startRemoteAgent }
