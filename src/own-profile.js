@@ -21,7 +21,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { enroll, loadLink } from './link.js'
-import { DEFAULT_PROXY } from '../protocol.js'
+import { DEFAULT_PROXY, SIGN_SCOPE } from '../protocol.js'
 /** @typedef {import('./link.js').AgentLink} AgentLink */
 
 /** La carpeta de la bóveda, dentro de la del agente. */
@@ -29,6 +29,14 @@ export const OWN_VAULT_DIR = 'vault'
 
 /** Con qué permisos entra el propio agente en su acta: `sign`, para que los clientes lo saluden. */
 const AGENT_CAPS = ['sign']
+
+/**
+ * EL SCOPE DEL PAPEL. `startPairing({ caps })` pone los permisos en el acta, pero el papel sale del
+ * `scope`, y sin él se queda con el de la bóveda por defecto (`vault:read`). El saludo entre agente
+ * y aparato exige `vault:sign` en el papel (`verifyChain`), así que todo aparato de un perfil propio
+ * entra con él: sin firmar no podría saludar a nadie.
+ */
+const PAIR_SCOPE = [SIGN_SCOPE]
 
 /** @param {string} dir */
 const vaultRoot = (dir) => path.join(dir, OWN_VAULT_DIR)
@@ -86,7 +94,7 @@ export async function createOwnProfile ({ dir, label, password, ...opts }) {
     // La contraseña sella la maestra. `addDoor` la deja abierta: hace falta para admitir al agente.
     await mgr.addDoor(p.id, { kind: 'password', password })
     const vault = mgr.get(p.id)
-    const pairing = await vault.startPairing({ caps: AGENT_CAPS })
+    const pairing = await vault.startPairing({ scope: PAIR_SCOPE, caps: AGENT_CAPS })
     /** @type {Promise<unknown> | null} */
     let approving = null
     const link = await enroll({
@@ -164,7 +172,7 @@ export async function openOwnVault (o) {
       await end()
       await mgr.unlock(id, { password })
       try {
-        const r = await vault.startPairing({ ...(caps ? { caps } : {}) })
+        const r = await vault.startPairing({ scope: PAIR_SCOPE, ...(caps ? { caps } : {}) })
         token = r.token
         expiry = setTimeout(() => { end().catch(() => {}) }, r.expiresInMs)
         expiry.unref?.()

@@ -70,7 +70,7 @@ declare module '@dotrino/vault/invite' {
 declare module '@dotrino/vault/node' {
   export interface ProfileVault {
     master: string
-    startPairing (o?: { caps?: string[] }): Promise<{ token: string, qr: object, expiresInMs: number, nearby?: boolean }>
+    startPairing (o?: { scope?: string[], caps?: string[] }): Promise<{ token: string, qr: object, expiresInMs: number, nearby?: boolean }>
     stopPairing (token: string): void
     approveDevice (code: string): Promise<{ deviceId?: string } | null>
   }

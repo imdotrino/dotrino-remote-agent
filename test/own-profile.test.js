@@ -16,7 +16,8 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createOwnProfile, openOwnVault, hasOwnProfile, serveVaultRequest, OWN_VAULT_DIR } from '../src/own-profile.js'
 import { startRemoteAgent } from '../src/agent.js'
-import { enroll, identityFromLink } from '../src/link.js'
+import { enroll, identityFromLink, clientLink } from '../src/link.js'
+import { RemoteAgentClient } from '../src/client.js'
 import { canGreet, missingCaps } from '../src/membership.js'
 
 const require = createRequire(import.meta.url)
@@ -62,7 +63,9 @@ test('perfil propio: crear, emparejar un aparato y saludarse', { skip: !haveProx
   } finally { vault.close() }
 
   // El agente corre la bóveda él solo, y el emparejamiento llega por su socket local.
-  const remote = await startRemoteAgent({ dir, proxyUrl, quiet: true, product: 'remote-agent-test', version: '0.0.0', needs: ['terminal'], onSession: () => {} })
+  /** @type {(s: any) => void} */
+  let onSessionCb = () => {}
+  const remote = await startRemoteAgent({ dir, proxyUrl, quiet: true, product: 'remote-agent-test', version: '0.0.0', needs: ['terminal'], onSession: (s) => onSessionCb(s) })
   try {
     assert.ok(remote.ownVault, 'startRemoteAgent opens the own vault')
     /** @param {object} msg @returns {Promise<any>} */
@@ -88,6 +91,18 @@ test('perfil propio: crear, emparejar un aparato y saludarse', { skip: !haveProx
     assert.ok(canGreet(acta, phone.device.publickey), 'the agent greets the new device')
     assert.deepEqual(missingCaps(acta, phone.device.publickey, ['terminal']), [])
     assert.ok(canGreet(acta, link.device.publickey), 'the new device greets the agent')
+    assert.deepEqual(phone.cert.scope, ['vault:sign'], 'the paper carries sign, not the vault default')
+
+    // Y abre sesión de verdad con el agente: es lo que el papel tiene que dejar pasar.
+    /** @type {any[]} */
+    const sessions = []
+    const sessionUp = new Promise((resolve) => { onSessionCb = (s) => { sessions.push(s); resolve(s) } })
+    const c = new RemoteAgentClient(clientLink(phone, { dir: path.join(tmp, 'phone') }), { agentPubkey: link.device.publickey, proxyUrl })
+    try {
+      await c.connect()
+      const s = /** @type {any} */ (await sessionUp)
+      assert.equal(s.device, phone.device.publickey)
+    } finally { await c.close() }
   } finally { remote.close() }
 })
 
