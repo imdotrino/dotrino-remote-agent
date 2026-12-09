@@ -75,23 +75,40 @@ export function linkTransport (link, deps = {}) {
     try { return await pending } finally { pending = null }
   }
 
+  /**
+   * El servidor efímero de la configuración `v`, o null si el perfil no tiene túnel. Uno por
+   * configuración: si el perfil cambia de túnel, se cierra el viejo.
+   * @param {Record<string, string>} v
+   */
+  function ownServer (v) {
+    const tun = tunnelConfig(v)
+    if (!tun) {
+      own?.server.close()
+      own = null
+      return null
+    }
+    const key = `${tun.provider}:${tun.ngrokToken || ''}`
+    if (own?.key !== key) {
+      own?.server.close()
+      own = { key, server: (deps.ephemeral || ephemeralServer)({ ...tun, log: deps.log || ((m) => console.log(m)) }) }
+    }
+    return own.server
+  }
+
   return {
     async ice () {
+      const v = await vars()
+      // EL TÚNEL SE ABRE AL LEER LA CONFIGURACIÓN, no con el primer archivo: uno rápido de
+      // Cloudflare tarda ~1,5 min en publicarse (2026-12-09), y eso se lo comería el que envía.
+      // `ice()` es lo primero que se pide al arrancar y al cambiar el cajón.
+      ownServer(v)?.warm()
       const { iceServersFrom } = await import('@dotrino/proxy-client')
-      return iceServersFrom(await vars(), { who: await pubkeyId(link.device.publickey) })
+      return iceServersFrom(v, { who: await pubkeyId(link.device.publickey) })
     },
     async mailbox () {
       const v = await vars()
-      const tun = tunnelConfig(v)
-      if (tun) {
-        // Un servidor por configuración: si el perfil cambia de túnel, se cierra el viejo.
-        const key = `${tun.provider}:${tun.ngrokToken || ''}`
-        if (own?.key !== key) {
-          own?.server.close()
-          own = { key, server: (deps.ephemeral || ephemeralServer)({ ...tun, log: deps.log || ((m) => console.log(m)) }) }
-        }
-        return own.server.mailbox()
-      }
+      const server = ownServer(v)
+      if (server) return server.mailbox()
       const { mailboxUrlsFrom } = await import('@dotrino/proxy-client')
       return mailboxUrlsFrom(v)
     }

@@ -25,11 +25,16 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
+import dns from 'node:dns'
 
 export const TUNNEL_PROVIDERS = /** @type {const} */ (['cloudflare', 'ngrok'])
 export const EPHEMERAL_TTL_MS = 24 * 3600 * 1000
 export const EPHEMERAL_MAX_BYTES = 512 * 1024 * 1024
 const TUNNEL_WAIT_MS = 45_000
+/** Lo que tarda en publicarse el nombre de un túnel rápido de Cloudflare: medido en ~50-60 s (2026-12-09). */
+const TUNNEL_DNS_WAIT_MS = 120_000
+/** Ya publicado el nombre, lo que se espera a que /health conteste desde aquí. */
+const TUNNEL_HEALTH_WAIT_MS = 90_000
 
 /**
  * CLOUDFLARED, VERSIÓN FIJA. Es un binario de un tercero: se baja de su release y se comprueba
@@ -67,7 +72,9 @@ export function tunnelConfig (vars) {
 
 /** Las URLs públicas que imprime cada túnel al arrancar. */
 export const TUNNEL_URL_RE = {
-  cloudflare: /https:\/\/[a-z0-9-]+\.trycloudflare\.com/,
+  // `api.trycloudflare.com` es a quien cloudflared PIDE el túnel, y lo escribe en su salida
+  // (sobre todo si falla): no es la URL del túnel.
+  cloudflare: /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/,
   ngrok: /"url":"(https:\/\/[^"]+)"/
 }
 
@@ -93,6 +100,9 @@ export function ephemeralServer (opts) {
   const log = opts.log || (() => {})
   const dir = opts.dir || path.join(os.homedir(), '.dotrino', 'ephemeral', String(process.pid))
   const secret = crypto.randomBytes(32)
+  // Lo que contesta /health: así se sabe que la URL del túnel llega a ESTE servidor y no a
+  // cualquiera que conteste 200 (api.trycloudflare.com/health lo hace).
+  const healthBody = crypto.randomBytes(12).toString('hex')
   /** @type {Map<string, number>} id → caduca */
   const objects = new Map()
   /** @typedef {{ server: http.Server, port: number, tunnel: { url: string, close: () => void } }} Live */
@@ -124,7 +134,7 @@ export function ephemeralServer (opts) {
     const u = new URL(req.url || '/', 'http://x')
     const m = /^\/(u|f)\/([a-f0-9]{32})$/.exec(u.pathname)
     if (req.method === 'OPTIONS') { res.setHeader('Access-Control-Allow-Methods', 'GET'); res.writeHead(204).end(); return }
-    if (u.pathname === '/health' && req.method === 'GET') { res.writeHead(200).end('ok'); return }
+    if (u.pathname === '/health' && req.method === 'GET') { res.writeHead(200).end(healthBody); return }
     if (!m) { res.writeHead(404).end(); return }
     const [, kind, id] = m
     if (kind === 'u' && req.method === 'PUT') {
@@ -169,7 +179,7 @@ export function ephemeralServer (opts) {
     const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
     let tunnel
     try {
-      tunnel = await (opts.openTunnel || ((p) => openTunnel(opts.provider, p, { ngrokToken: opts.ngrokToken, binDir: opts.binDir, log })))(port)
+      tunnel = await (opts.openTunnel || ((p) => openTunnel(opts.provider, p, { ngrokToken: opts.ngrokToken, binDir: opts.binDir, log, healthBody })))(port)
     } catch (e) {
       server.close()
       throw e
@@ -190,13 +200,22 @@ export function ephemeralServer (opts) {
   return {
     /** El buzón para `@dotrino/proxy-client`: una URL para subir (local, con token) y otra para bajar (el túnel). */
     async mailbox () {
-      const l = await ensure()
+      // Si el arranque anticipado (`warm`) falló, este envío lo intenta otra vez en vez de
+      // heredar ese fallo.
+      const l = await ensure().catch(() => ensure())
       const id = crypto.randomBytes(16).toString('hex')
       return {
         put: `http://127.0.0.1:${l.port}/u/${id}?t=${tokenFor(id)}`,
         get: `${l.tunnel.url.replace(/\/+$/, '')}/f/${id}`,
         expires: Date.now() + ttlMs
       }
+    },
+    /**
+     * Arranca el túnel ya, sin esperar al primer `mailbox()`. Si falla se dice en el log, y el
+     * siguiente `mailbox()` lo vuelve a intentar (y ese sí devuelve el error a quien envía).
+     */
+    warm () {
+      ensure().catch((e) => log(`[ephemeral] the tunnel did not open: ${e?.message || e}`))
     },
     /** La URL pública, si ya arrancó. */
     url: () => live?.tunnel.url || null,
@@ -212,10 +231,11 @@ export function ephemeralServer (opts) {
  * Levanta el túnel hacia `port` y espera a que su URL conteste.
  * @param {'cloudflare' | 'ngrok'} provider
  * @param {number} port
- * @param {{ ngrokToken?: string | null, binDir?: string, log?: (m: string) => void }} opts
+ * @param {{ ngrokToken?: string | null, binDir?: string, log?: (m: string) => void, healthBody?: string }} opts
+ *   `healthBody`: lo que contesta el /health del servidor local; la URL vale solo si devuelve eso.
  * @returns {Promise<{ url: string, close: () => void }>}
  */
-export async function openTunnel (provider, port, { ngrokToken, binDir, log = () => {} } = {}) {
+export async function openTunnel (provider, port, { ngrokToken, binDir, log = () => {}, healthBody } = {}) {
   const local = `http://127.0.0.1:${port}`
   const [cmd, args] = provider === 'cloudflare'
     ? [await ensureCloudflared(binDir, log), ['tunnel', '--no-autoupdate', '--url', local]]
@@ -236,17 +256,63 @@ export async function openTunnel (provider, port, { ngrokToken, binDir, log = ()
     child.once('error', (e) => { clearTimeout(timer); reject(fail(`tunnel: could not start ${cmd}: ${e.message}`, 'tunnel-failed')) })
     child.once('exit', (code) => { clearTimeout(timer); reject(fail(`tunnel: ${provider} exited (${code}): ${buf.trim().split('\n').slice(-2).join(' · ')}`, 'tunnel-failed')) })
   })
-  // UN QUICK TUNNEL TARDA unos segundos en contestar después de dar su URL (el DNS): se espera a
-  // que /health conteste, o el primer aviso apuntaría a una URL que todavía no existe.
-  const end = Date.now() + TUNNEL_WAIT_MS
+  // UN QUICK TUNNEL TARDA en contestar después de dar su URL: su nombre se publica en el DNS
+  // ~50-60 s después. Preguntar antes al resolvedor de la máquina lo envenena: guarda el «no
+  // existe» 60 s (TTL negativo de trycloudflare.com), y lo mismo el router para el resto de la
+  // red. Por eso primero se pregunta a los servidores AUTORITATIVOS de la zona, que no dejan
+  // nada en caché, y solo con el nombre ya publicado se comprueba /health.
+  if (provider === 'cloudflare') {
+    try {
+      await waitPublished(new URL(url).hostname, 'trycloudflare.com', Date.now() + TUNNEL_DNS_WAIT_MS)
+    } catch (e) {
+      close()
+      throw e
+    }
+  }
+  const end = Date.now() + TUNNEL_HEALTH_WAIT_MS
+  let last = 'no answer'
   for (;;) {
-    try { const r = await fetch(`${url}/health`); if (r.ok) break } catch (_) {}
-    if (Date.now() > end) { close(); throw fail(`tunnel: ${url} does not answer`, 'tunnel-failed') }
+    try {
+      const r = await fetch(`${url}/health`)
+      if (r.ok && (healthBody === undefined || (await r.text()) === healthBody)) break
+      last = `HTTP ${r.status}`
+    } catch (e) { last = /** @type {any} */ (e)?.cause?.code || /** @type {any} */ (e)?.message || String(e) }
+    if (Date.now() > end) { close(); throw fail(`tunnel: ${url} does not reach this machine's server (last try: ${last})`, 'tunnel-failed') }
     await new Promise((r) => setTimeout(r, 1500))
   }
   child.removeAllListeners('exit')
   child.once('exit', (code) => log(`[ephemeral] the ${provider} tunnel exited (${code})`))
   return { url: /** @type {string} */ (url), close }
+}
+
+/**
+ * Espera a que `host` tenga dirección en los servidores autoritativos de `zone`.
+ * @param {string} host @param {string} zone @param {number} deadline
+ * @param {{ resolver?: { resolveNs: (z: string) => Promise<string[]>, lookup: (h: string) => Promise<string>, resolveAt: (servers: string[], h: string) => Promise<string[]> }, stepMs?: number }} [opts]
+ */
+export async function waitPublished (host, zone, deadline, opts = {}) {
+  const r = opts.resolver || {
+    resolveNs: (/** @type {string} */ z) => dns.promises.resolveNs(z),
+    lookup: async (/** @type {string} */ h) => (await dns.promises.lookup(h, { family: 4 })).address,
+    resolveAt: async (/** @type {string[]} */ servers, /** @type {string} */ h) => {
+      const res = new dns.promises.Resolver({ timeout: 3000, tries: 1 })
+      res.setServers(servers)
+      return res.resolve4(h)
+    }
+  }
+  const ns = await Promise.all((await r.resolveNs(zone)).map((n) => r.lookup(n)))
+  for (;;) {
+    try {
+      if ((await r.resolveAt(ns, host)).length) return
+    } catch (e) {
+      const code = /** @type {any} */ (e)?.code
+      // Que no exista TODAVÍA es lo que se espera; cualquier otra cosa (no se llega a esos
+      // servidores) es un fallo que se dice.
+      if (code !== 'ENOTFOUND' && code !== 'ENODATA') throw fail(`tunnel: cannot ask ${zone}'s name servers for ${host}: ${code || /** @type {any} */ (e)?.message}`, 'tunnel-failed')
+    }
+    if (Date.now() > deadline) throw fail(`tunnel: ${host} was not published in ${Math.round(TUNNEL_DNS_WAIT_MS / 1000)} s`, 'tunnel-failed')
+    await new Promise((res) => setTimeout(res, opts.stepMs ?? 2000))
+  }
 }
 
 /**

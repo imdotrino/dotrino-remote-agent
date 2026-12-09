@@ -68,3 +68,20 @@ test('un enlace sin llave de cifrado lo dice al pedir, sin romper la identidad',
   const t = linkTransport(link, { requestDrawer: async () => { throw new Error('no debería preguntar') }, openDrawer: async () => VARS })
   await assert.rejects(() => /** @type {any} */ (t).ice(), (/** @type {any} */ e) => e.code === 'no-enc-key')
 })
+
+test('con TUNNEL_PROVIDER el túnel se abre al leer la configuración (ice), no con el primer archivo', async () => {
+  const link = await vaultLink()
+  let warmed = 0
+  let made = 0
+  const t = linkTransport(/** @type {any} */ (link), {
+    requestDrawer: async () => ({ sealed: {}, acta: {} }),
+    openDrawer: async () => ({ ...VARS, TUNNEL_PROVIDER: 'cloudflare' }),
+    ephemeral: /** @type {any} */ (() => { made++; return { warm () { warmed++ }, mailbox: async () => ({ put: 'p', get: 'g' }), close () {} } }),
+    log: () => {}
+  })
+  await t.ice()
+  assert.equal(warmed, 1, 'arranca el túnel ya')
+  assert.deepEqual(await t.mailbox(), { put: 'p', get: 'g' })
+  await t.ice()
+  assert.equal(made, 1, 'el mismo servidor, no uno por llamada')
+})

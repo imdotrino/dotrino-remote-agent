@@ -142,20 +142,18 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
   const keyOf = (/** @type {string} */ id, /** @type {string} */ pub) => `${id}|${pub}`
 
   /**
-   * EL CAMINO MÁS DIRECTO (CLAUDE.md, regla dura). Si el aparato está conectado se le manda por
-   * su token, y por token el pilar prefiere el canal directo (WebRTC, Bluetooth) y lo abre por
-   * debajo para lo que sigue. Por pubkey todo va por el proxio, siempre: era lo que hacía antes,
-   * y dos aparatos en la misma red se pasaban los videos dando la vuelta por internet (dueño,
-   * 2026-12-06). Si no está conectado, por pubkey: espera en la cola del proxio y lo timbra.
+   * POR PUBKEY, SIEMPRE. El proxio lo entrega a TODAS las sesiones vivas de ese aparato y, si no
+   * hay ninguna, lo deja en su cola (24 h) y lo timbra. El camino más directo (CLAUDE.md, regla
+   * dura) lo pone el pilar: desde proxy-client 0.58.0 lo que va por pubkey sale por el canal
+   * directo si hay uno abierto con ese aparato, y si no lo abre por debajo.
+   *
+   * Antes se buscaba su token con `locate` y se mandaba a ESE token. `locate` se queda con el
+   * primero que contesta, y al reabrir el messenger contestaba la página que se estaba cerrando:
+   * el mensaje se iba a un token muerto y solo llegaba con el reenvío, un minuto después
+   * (smoke:messenger-ladder, 2026-12-09).
    * @param {Member} m @param {Record<string, unknown>} payload
    */
-  const deliver = async (m, payload) => {
-    const token = typeof client.locate === 'function'
-      ? await client.locate(m.pub, { app: OWN_APP }).catch(() => null)
-      : null
-    if (token) return client.sendSealedTo(token, payload, { peerPubkey: m.pub, peerEncPub: m.encPub })
-    return client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP })
-  }
+  const deliver = (m, payload) => client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP })
 
   /**
    * Vigila el acuse de `payload` en `m`; si no llega, lo manda otra vez.

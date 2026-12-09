@@ -248,7 +248,14 @@ export async function startRemoteAgent (opts = {}) {
     const privateKey = await importEncPrivate(link.enc.privateJwk)
     client.updateConfig({
       myEncPub: link.enc.publickey,
-      sealing: identitySealing(keyIdentity({ encPub: link.enc.publickey, privateKey }), { app: 'messenger' })
+      sealing: identitySealing(keyIdentity({ encPub: link.enc.publickey, privateKey }), { app: 'messenger' }),
+      // LAS SEÑALES POR LA RED LOCAL CON LOS DEMÁS APARATOS DE LA CUENTA (proxy-client
+      // docs/senales-locales.md): cifradas con la llave de cifrado de esta máquina y la de cada
+      // miembro del acta. Solo con el acta de confianza del enlace; sin ella, todo por el proxio.
+      myEncPrivateKey: privateKey,
+      accountMembers: () => (link.actaTrusted === true && Array.isArray(link.acta?.members) ? link.acta.members : [])
+        .filter((/** @type {any} */ m) => m?.pub && m?.encPub)
+        .map((/** @type {any} */ m) => ({ pub: m.pub, encPub: m.encPub }))
     })
   }
 
@@ -294,7 +301,8 @@ export async function startRemoteAgent (opts = {}) {
     const { signature } = await signWithDevice({ privateJwk: link.device.privateJwk, data })
     const message = { type: sendType, data, signature, cert: link.cert }
     /** @type {any} */
-    const via = opts.client || new WebSocketProxyClient({ url: proxyUrl, autoReconnect: false, myEncPrivateKey: rk?.privateKey })
+    // `inbox: false`: una consulta, no el buzón del agente (si no, se tragaría lo que va a él).
+    const via = opts.client || new WebSocketProxyClient({ url: proxyUrl, autoReconnect: false, inbox: false, myEncPrivateKey: rk?.privateKey })
     const warn = (/** @type {string} */ line) => { if (!opts.quiet) console.error('[remote-agent] ' + line) }
     try {
       if (!opts.client) await via.connect()

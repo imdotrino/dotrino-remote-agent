@@ -29,6 +29,11 @@ export function ephemeralServer(opts: EphemeralOptions): {
         get: string;
         expires: number;
     }>;
+    /**
+     * Arranca el túnel ya, sin esperar al primer `mailbox()`. Si falla se dice en el log, y el
+     * siguiente `mailbox()` lo vuelve a intentar (y ese sí devuelve el error a quien envía).
+     */
+    warm(): void;
     /** La URL pública, si ya arrancó. */
     url: () => string | null;
     close(): void;
@@ -37,17 +42,32 @@ export function ephemeralServer(opts: EphemeralOptions): {
  * Levanta el túnel hacia `port` y espera a que su URL conteste.
  * @param {'cloudflare' | 'ngrok'} provider
  * @param {number} port
- * @param {{ ngrokToken?: string | null, binDir?: string, log?: (m: string) => void }} opts
+ * @param {{ ngrokToken?: string | null, binDir?: string, log?: (m: string) => void, healthBody?: string }} opts
+ *   `healthBody`: lo que contesta el /health del servidor local; la URL vale solo si devuelve eso.
  * @returns {Promise<{ url: string, close: () => void }>}
  */
-export function openTunnel(provider: "cloudflare" | "ngrok", port: number, { ngrokToken, binDir, log }?: {
+export function openTunnel(provider: "cloudflare" | "ngrok", port: number, { ngrokToken, binDir, log, healthBody }?: {
     ngrokToken?: string | null;
     binDir?: string;
     log?: (m: string) => void;
+    healthBody?: string;
 }): Promise<{
     url: string;
     close: () => void;
 }>;
+/**
+ * Espera a que `host` tenga dirección en los servidores autoritativos de `zone`.
+ * @param {string} host @param {string} zone @param {number} deadline
+ * @param {{ resolver?: { resolveNs: (z: string) => Promise<string[]>, lookup: (h: string) => Promise<string>, resolveAt: (servers: string[], h: string) => Promise<string[]> }, stepMs?: number }} [opts]
+ */
+export function waitPublished(host: string, zone: string, deadline: number, opts?: {
+    resolver?: {
+        resolveNs: (z: string) => Promise<string[]>;
+        lookup: (h: string) => Promise<string>;
+        resolveAt: (servers: string[], h: string) => Promise<string[]>;
+    };
+    stepMs?: number;
+}): Promise<void>;
 export const TUNNEL_PROVIDERS: readonly ["cloudflare", "ngrok"];
 export const EPHEMERAL_TTL_MS: number;
 export const EPHEMERAL_MAX_BYTES: number;
