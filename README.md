@@ -150,6 +150,9 @@ agent.ownDevices()   // [{ pub, label }] a quién se puede escribir
   persona (`@dotrino/identity/e2e`) y la marca `messenger`. Por pubkey: si el aparato está
   apagado, espera en la cola del proxio (24 h, **hasta 8 MB**; más grande da
   `too-big-for-queue`).
+- **Varios chats desde un aparato** (0.56.0): `sendOwn({ text, chat: { id, title } })` abre en el
+  messenger un hilo por `id`, con ese título, en vez de usar el del aparato. Lo que el dueño escribe
+  ahí llega a `onOwnMessage` con el mismo `chat`. Lo usa el agente de WhatsApp.
 - Nada se guarda en disco: lo que llega se entrega a `onOwnMessage`.
 
 

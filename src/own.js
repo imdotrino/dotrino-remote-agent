@@ -23,6 +23,11 @@
  * de dónde viene (la consola: el messenger lo enseña encima de la burbuja), y la respuesta lleva
  * `re: <mid>`, el mensaje al que contesta. Quién manda guarda qué era cada `mid`; al teléfono no le
  * hace falta saber nada más.
+ *
+ * VARIOS CHATS DESDE UN MISMO APARATO (dueño, 2026-12-11: «mejor que se cree un chat»). Un aparato
+ * que habla por varias personas (el agente de WhatsApp) manda `chat: { id, title }`: el messenger
+ * abre un hilo por `id` con ese título, y lo que el dueño escribe ahí vuelve con el mismo `chat`.
+ * Sin `chat`, el hilo es el del aparato, como siempre.
  */
 import { samePubkey } from '@dotrino/identity/acta'
 
@@ -34,8 +39,9 @@ export const DM_ACK = 'DM_ACK'
 /**
  * @typedef {{ pub: string, encPub?: string, label?: string, cn?: string, caps?: string[], vault?: string }} Member
  * @typedef {{ name: string, mime: string, data: Uint8Array, w?: number, h?: number }} OwnFile
- * @typedef {{ id: string, from: string, label: string | null, text: string, ts: number, file: OwnFile | null, queued: boolean, re: string | null }} OwnMessage
+ * @typedef {{ id: string, from: string, label: string | null, text: string, ts: number, file: OwnFile | null, queued: boolean, re: string | null, chat: OwnChat | null }} OwnMessage
  * @typedef {{ title: string }} OwnContext
+ * @typedef {{ id: string, title: string }} OwnChat
  */
 
 /** @type {(code: string, message: string) => Error & { code: string }} */
@@ -62,7 +68,7 @@ export function ownRecipients (acta, myPub) {
  * Lo que llega, ya abierto: un DM válido o null. El archivo viaja como bytes; lo que no tenga
  * la forma se descarta entero (un pie de foto sin la foto no es el mensaje).
  * @param {any} p
- * @returns {{ mid: string, text: string, ts: number, file: OwnFile | null, re: string | null } | null}
+ * @returns {{ mid: string, text: string, ts: number, file: OwnFile | null, re: string | null, chat: OwnChat | null } | null}
  */
 export function validDm (p) {
   if (!p || p.type !== DM || typeof p.text !== 'string') return null
@@ -74,13 +80,28 @@ export function validDm (p) {
     const mime = typeof f.mime === 'string' && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(f.mime) ? f.mime.toLowerCase() : 'application/octet-stream'
     file = { name: typeof f.name === 'string' ? f.name : 'archivo', mime, data: f.data, w: Number(f.w) || 0, h: Number(f.h) || 0 }
   }
+  // Un `chat` que no se entiende no se ignora: lo escrito para una persona acabaría en otro sitio.
+  const chat = p.chat === undefined ? null : readChat(p.chat)
+  if (p.chat !== undefined && !chat) return null
   return {
     mid: typeof p.mid === 'string' && p.mid ? p.mid : globalThis.crypto.randomUUID(),
     text: p.text.slice(0, 20000),
     ts: Number(p.ts) || Date.now(),
     file,
-    re: typeof p.re === 'string' && p.re && p.re.length <= 64 ? p.re : null
+    re: typeof p.re === 'string' && p.re && p.re.length <= 64 ? p.re : null,
+    chat
   }
+}
+
+/**
+ * El chat de un mensaje: su id (hasta 64 caracteres visibles, sin espacios) y su título.
+ * @param {unknown} raw @returns {OwnChat | null}
+ */
+export function readChat (raw) {
+  const c = /** @type {{ id?: unknown, title?: unknown } | null} */ (raw)
+  if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !/^[\x21-\x7e]{1,64}$/.test(c.id)) return null
+  const title = typeof c.title === 'string' ? c.title.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : ''
+  return { id: c.id, title: title || c.id }
 }
 
 /**
@@ -217,7 +238,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     }
     const dm = validDm(payload)
     if (!dm) { warn('own message with an invalid shape: dropped'); return true }
-    try { onMessage?.({ id: dm.mid, from: m.pub, label: m.label || null, text: dm.text, ts: dm.ts, file: dm.file, queued: !!meta.queued, re: dm.re }) }
+    try { onMessage?.({ id: dm.mid, from: m.pub, label: m.label || null, text: dm.text, ts: dm.ts, file: dm.file, queued: !!meta.queued, re: dm.re, chat: dm.chat }) }
     catch (e) { warn('onMessage threw: ' + /** @type {Error} */ (e).message) }
     // El acuse sin timbre: el teléfono no tiene que sonar porque la PC dijo «recibido».
     client.sendSealed([m.pub], { type: DM_ACK, id: dm.mid }, { peerEncPub: m.encPub, app: OWN_APP, quiet: true })
@@ -236,11 +257,13 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
    * `mid`: el id del mensaje, si quien manda tiene que conocerlo ANTES de que salga (0.47.0): el
    * terminal apunta de qué consola sale, y mandar a once aparatos tarda más de lo que tarda el dueño en
    * contestar desde el primero. Sin `mid`, se inventa uno.
-   * @param {{ text?: string, file?: OwnFile | null, to?: string | null, ctx?: OwnContext | null, mid?: string | null }} msg
+   * @param {{ text?: string, file?: OwnFile | null, to?: string | null, ctx?: OwnContext | null, chat?: OwnChat | null, mid?: string | null }} msg
    * @returns {Promise<{ id: string, sentTo: Array<{ pub: string, label: string | null }>, failed: Array<{ pub: string, label: string | null, code: string, error: string }> }>}
    */
-  const send = async ({ text = '', file = null, to = null, ctx = null, mid = null }) => {
+  const send = async ({ text = '', file = null, to = null, ctx = null, chat = null, mid = null }) => {
     const context = validCtx(ctx)
+    const room = chat === null ? null : readChat(chat)
+    if (chat !== null && !room) throw fail('bad-request', 'send: chat needs an id of 1 to 64 visible characters')
     if (mid !== null && (typeof mid !== 'string' || !mid || mid.length > 64)) throw fail('bad-request', 'send: mid must be a string of 1 to 64 characters')
     if (typeof text !== 'string') throw fail('bad-request', 'send: text must be a string')
     if (!text && !file) throw fail('bad-request', 'send: nothing to send (text or file)')
@@ -254,6 +277,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     const payload = { type: DM, mid: id, text, ts: Date.now() }
     if (file) payload.file = { name: file.name, mime: file.mime, data: file.data, w: file.w || 0, h: file.h || 0 }
     if (context) payload.ctx = context
+    if (room) payload.chat = room
     const sentTo = []
     const failed = []
     for (const m of wanted) {

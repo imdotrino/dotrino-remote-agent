@@ -235,3 +235,21 @@ test('send con mid: el id lo pone quien manda (lo apunta antes de que salga)', a
   assert.equal(client.sent[0].payload.mid, 'mio-1')
   await assert.rejects(own.send({ text: 'x', mid: 'y'.repeat(65) }), { code: 'bad-request' })
 })
+
+test('un chat por persona: `chat` sale en el mensaje y vuelve con la respuesta', async () => {
+  const client = fakeClient()
+  const got = []
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, onMessage: (m) => got.push(m) })
+  await own.send({ text: 'hola', chat: { id: 'wa:593', title: ' Ana\n ' }, to: 'teléfono' })
+  assert.deepEqual(client.sent[0].payload.chat, { id: 'wa:593', title: 'Ana' })
+  await assert.rejects(own.send({ text: 'x', chat: { id: 'con espacio' } }), (e) => e.code === 'bad-request')
+  const meta = { sealed: true, fromPubkey: PHONE.pub, senderEncPub: PHONE.encPub }
+  await own.handle(null, { type: 'DM', mid: 'a', text: 'sí', ts: 1, re: 'b', chat: { id: 'wa:593' } }, meta)
+  assert.deepEqual(got[0].chat, { id: 'wa:593', title: 'wa:593' })
+  assert.equal(got[0].re, 'b')
+  await own.handle(null, { type: 'DM', mid: 'c', text: 'sin chat', ts: 1 }, meta)
+  assert.equal(got[1].chat, null)
+  await own.handle(null, { type: 'DM', mid: 'd', text: 'roto', ts: 1, chat: {} }, meta)
+  assert.equal(got.length, 2, 'un chat roto no se entrega')
+  own.close()
+})

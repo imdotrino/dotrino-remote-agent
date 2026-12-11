@@ -12,7 +12,7 @@ export function ownRecipients(acta: {
  * Lo que llega, ya abierto: un DM válido o null. El archivo viaja como bytes; lo que no tenga
  * la forma se descarta entero (un pie de foto sin la foto no es el mensaje).
  * @param {any} p
- * @returns {{ mid: string, text: string, ts: number, file: OwnFile | null, re: string | null } | null}
+ * @returns {{ mid: string, text: string, ts: number, file: OwnFile | null, re: string | null, chat: OwnChat | null } | null}
  */
 export function validDm(p: any): {
     mid: string;
@@ -20,7 +20,13 @@ export function validDm(p: any): {
     ts: number;
     file: OwnFile | null;
     re: string | null;
+    chat: OwnChat | null;
 } | null;
+/**
+ * El chat de un mensaje: su id (hasta 64 caracteres visibles, sin espacios) y su título.
+ * @param {unknown} raw @returns {OwnChat | null}
+ */
+export function readChat(raw: unknown): OwnChat | null;
 /**
  * De dónde viene lo que se manda, para enseñarlo encima de la burbuja. Un título vacío no es un
  * contexto: se lanza, no se manda un `ctx` que el messenger pintaría en blanco.
@@ -58,11 +64,12 @@ export function ownMessages({ client, myPub, acta, catchUp, isBlocked, onMessage
     } | undefined;
 }): {
     handle: (from: string | null, payload: any, meta: any) => Promise<boolean>;
-    send: ({ text, file, to, ctx, mid }: {
+    send: ({ text, file, to, ctx, chat, mid }: {
         text?: string;
         file?: OwnFile | null;
         to?: string | null;
         ctx?: OwnContext | null;
+        chat?: OwnChat | null;
         mid?: string | null;
     }) => Promise<{
         id: string;
@@ -134,7 +141,12 @@ export type OwnMessage = {
     file: OwnFile | null;
     queued: boolean;
     re: string | null;
+    chat: OwnChat | null;
 };
 export type OwnContext = {
+    title: string;
+};
+export type OwnChat = {
+    id: string;
     title: string;
 };
