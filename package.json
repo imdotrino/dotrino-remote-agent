@@ -1,6 +1,6 @@
 {
   "name": "@dotrino/remote-agent",
-  "version": "0.54.0",
+  "version": "0.55.0",
   "description": "Middleware compartido del ecosistema Dotrino para apps de agente remoto cifrado punto a punto (handshake E2E, emparejamiento SAS con vault, revocación, descubrimiento). Lo consumen dotrino-terminal (PTY) y dotrino-ia (chat con IA).",
   "type": "module",
   "main": "./index.js",
@@ -107,14 +107,14 @@
   ],
   "peerDependencies": {
     "@dotrino/identity": ">=0.145.0",
-    "@dotrino/proxy-client": ">=0.59.0",
+    "@dotrino/proxy-client": ">=0.66.0",
     "@dotrino/store": ">=0.13.0",
     "@dotrino/update": ">=0.9.4",
     "@dotrino/vault": ">=0.129.0"
   },
   "devDependencies": {
     "@dotrino/identity": "0.145.0",
-    "@dotrino/proxy-client": "0.59.0",
+    "@dotrino/proxy-client": "0.66.0",
     "@dotrino/store": "0.15.1",
     "@dotrino/update": "0.12.2",
     "@dotrino/vault": "0.129.0",

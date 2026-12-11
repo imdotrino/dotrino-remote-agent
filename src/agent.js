@@ -241,7 +241,9 @@ async function runRemoteAgent (opts = {}, dir, loaded, ownVault) {
   // no tiene perfil del que sacarlo y sigue por directo y por el proxio.
   const transport = opts.client ? null : linkTransport(link)
   const client = opts.client || await (async () => {
-    const { getWebSocketProxyClient } = await import('@dotrino/proxy-client')
+    const [{ getWebSocketProxyClient }, { fileCdnStore }] = await Promise.all([
+      import('@dotrino/proxy-client'), import('@dotrino/proxy-client/cdn-file')
+    ])
     // SIEMPRE EL CAMINO MÁS DIRECTO: WebRTC encendido (si la máquina tiene con qué: el
     // pilar carga `@dotrino/webrtc` si está instalado, y si no sigue por el proxio).
     // Solo negocia canal directo quien YA tiene una sesión abierta o es un aparato de la
@@ -253,7 +255,10 @@ async function runRemoteAgent (opts = {}, dir, loaded, ownVault) {
       acceptDirectFrom: (token) => hasSessionFrom(token) || isOwnToken(token),
       // LA ESCALERA COMPLETA (CLAUDE.md, regla dura 2026-12-08): Bluetooth y red local
       // encendidos; donde no hay con qué (BlueZ solo en Linux), el pilar sigue sin ellos.
-      bluetooth: true, lan: true
+      bluetooth: true, lan: true,
+      // EL CDN DE LA CUENTA (proxy-client docs/cdn-de-la-cuenta.md, dueño 2026-12-11): todo aparato
+      // Node guarda 7 días lo que manda sellado, y se lo vuelve a dar al aparato que no lo tenga.
+      cdnStore: fileCdnStore(path.join(dir, 'cdn'))
     })
     if (transport) c.setTransport(transport)
     await c.connect()

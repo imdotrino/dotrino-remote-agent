@@ -152,6 +152,14 @@ agent.ownDevices()   // [{ pub, label }] a quién se puede escribir
   `too-big-for-queue`).
 - Nada se guarda en disco: lo que llega se entrega a `onOwnMessage`.
 
+
+### Lo que no llegó, se pide: el CDN de la cuenta (0.55.0)
+
+El agente guarda 7 días, en `<dir del enlace>/cdn/`, todo lo que manda sellado por pubkey (también
+lo de `sendOwn`). Un aparato de la cuenta que perdió su copia (estuvo apagado más de 24 h, la cola
+se la llevó una página que se cerraba, el agente se reinició a mitad de los reintentos) se la pide al
+conectarse, y le llega el mismo sobre. Y el agente pide a los demás aparatos de su cuenta lo que
+guarden para él. Contrato: `@dotrino/proxy-client` `docs/cdn-de-la-cuenta.md`.
 ### El enlace va cifrado en reposo
 
 `saveLink` escribe `link.json` cifrado con `@dotrino/vault/atrest` (≥ 0.115.0), el mismo
