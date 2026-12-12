@@ -43,9 +43,9 @@ declare module '@dotrino/identity/channel' {
 declare module '@dotrino/identity/vault/remote.js' {
   export function requestDevices (o: {
     master: string, to?: string | null, timeoutMs?: number, proxy: string, device: object, cert: unknown,
-    sinceSeq?: number, onRevoked?: () => void
+    acta?: unknown, sinceSeq?: number, onRevoked?: () => void
   }): Promise<{ acta?: import('./src/shapes.js').DotrinoActa } & Record<string, unknown>>
-  export function requestRenew (o: { master: string, proxy: string, device: object, cert: unknown, onRevoked?: () => void }):
+  export function requestRenew (o: { master: string, proxy: string, device: object, cert: unknown, acta?: unknown, onRevoked?: () => void }):
     Promise<{ cert: { seq?: number } & Record<string, unknown>, acta: import('./src/shapes.js').DotrinoActa }>  // el pilar ya juzgó los dos (checkVaultReply)
   export function requestDrawer (o: { master: string, proxy: string, device: object, cert: unknown, acta?: unknown, ns: string, onRevoked?: () => void, timeoutMs?: number }):
     Promise<{ sealed: unknown, acta: unknown }>  // el pilar ya comprobó quién contestó (verifyResponder)
@@ -91,7 +91,7 @@ declare module '@dotrino/vault/service' {
   export function enrollWithVault (o: {
     qr: string | object, label?: string, expectedScope?: string | null,
     onCode?: (c: { deviceId: string, code: string }) => void, approveTimeoutMs?: number
-  }): Promise<{ device: { publickey: string, privateJwk: JsonWebKey }, enc: { publickey?: string, privateJwk?: JsonWebKey } & Record<string, unknown>, cert: { seq?: number } & Record<string, unknown>, iss: string, proxy: string }>
+  }): Promise<{ device: { publickey: string, privateJwk: JsonWebKey }, enc: { publickey?: string, privateJwk?: JsonWebKey } & Record<string, unknown>, cert: { seq?: number } & Record<string, unknown>, iss: string, proxy: string, acta?: import('./src/shapes.js').DotrinoActa | null }>
   export type UpdateInfo = { version: string, from?: string | null }
   export interface UpdateHooks {
     mayUpdate: (u: UpdateInfo) => Promise<boolean>

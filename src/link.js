@@ -175,8 +175,23 @@ export async function enroll ({ qr, label = 'remote-agent', dir = dataDir(), ns 
   })
   /** @type {AgentLink} */
   const link = { device: res.device, enc: res.enc, cert: res.cert, iss: res.iss, proxy: res.proxy, label, ...(ns ? { ns } : {}), at: Date.now() }
+  await keepRecord(link, res.acta)
   saveLink(dir, link)
   return link
+}
+
+/**
+ * Guarda en el enlace un acta recién llegada SI se puede comprobar (`record.js`). Es la única
+ * puerta por la que entra: el alta, el papel renovado y `ensureRecord` pasan por aquí. Con ella
+ * se sabe a qué bóvedas sellar; el alta la tiraba, y el primer arranque salía sin sellar.
+ * @param {AgentLink} link  se muta
+ * @param {DotrinoActa | null | undefined} candidate
+ * @returns {Promise<{ adopt: boolean, reason: string }>}
+ */
+export async function keepRecord (link, candidate) {
+  const r = await adoptRecord({ link, candidate, me: link.device.publickey })
+  if (r.adopt && candidate) { link.acta = candidate; link.actaSeq = candidate.seq; link.actaTrusted = true }
+  return r
 }
 
 /**
@@ -271,7 +286,7 @@ export function identityFromLink (link, { dir = dataDir() } = {}) {
       // actual de un salto («sin-acta-previa»), de modo que la cadena no iba a usarse jamás.
       // Costó tenerlo así: la respuesta llegó a 1,03 MB, el proxio corta el frame a 1 MB y
       // la bóveda se quedaba muda para todo el ecosistema (2026-08-24).
-      const res = await requestDevices({ master: iss, proxy, device, cert: link.cert })
+      const res = await requestDevices({ master: iss, proxy, device, cert: link.cert, acta: trustedActaOf(link) })
       // EL ACTA QUE SE DEVUELVE ES UNA COMPROBADA, nunca la que llegó por la red: la respuesta
       // no trae remitente comprobable, y con ella se decide quién es de la cuenta (a quién
       // se le abre una consola). Vale la que encadena desde la de confianza del enlace (o la
@@ -335,10 +350,7 @@ export function renewalReason (link) {
 export async function storeRenewedCert ({ dir, link, cert, acta }) {
   link.cert = cert
   link.actaSeq = acta.seq
-  if ((await adoptRecord({ link, candidate: acta, me: link.device.publickey })).adopt) {
-    link.acta = acta
-    link.actaTrusted = true
-  }
+  await keepRecord(link, acta)
   saveLink(dir, link)
 }
 
@@ -371,7 +383,7 @@ export async function renewLink (link, { dir = dataDir(), force = false } = {}) 
     // firmada, esta bóveda puede sellarla, el papel lo firmó ella y es para esta llave) y
     // lanza si no cuadra. Aquí se comparaba `acta.profileId` con `link.iss`, que solo vale
     // en una cuenta que nació en esa bóveda: con una segunda bóveda no renovaba nunca.
-    const { cert, acta } = await requestRenew({ master: /** @type {string} */ (link.iss), proxy: link.proxy || DEFAULT_PROXY, device: link.device, cert: link.cert })
+    const { cert, acta } = await requestRenew({ master: /** @type {string} */ (link.iss), proxy: link.proxy || DEFAULT_PROXY, device: link.device, cert: link.cert, acta: trustedActaOf(link) })
     // SE GUARDA ANTES DE DAR NADA POR BUENO. Emitir un papel RETIRA el anterior, así que si
     // esto no se persiste la máquina se queda usando uno revocado y fuera para siempre. Le
     // pasó al registro de selladores en la migración, y por eso está dicho aquí.
@@ -397,7 +409,7 @@ export async function refreshChain (link, { dir = dataDir() } = {}) {
   if (!link?.device?.privateJwk || !link?.cert || !link?.iss) return { ok: false, reason: 'invalid link' }
   installNodeGlobals(dir)
   try {
-    const res = await requestDevices({ master: link.iss, proxy: link.proxy || DEFAULT_PROXY, device: link.device, cert: link.cert })
+    const res = await requestDevices({ master: link.iss, proxy: link.proxy || DEFAULT_PROXY, device: link.device, cert: link.cert, acta: trustedActaOf(link) })
     const chain = /** @type {DotrinoActa[] | undefined} */ (res.sealerChain)
     if (!Array.isArray(chain) || !chain.length) return { ok: false, reason: 'the vault sent no sealer chain (vaultd < 0.154.0?)' }
     const expected = link.sealerChain?.[0]?.profileId ?? link.acta?.profileId ?? null
@@ -419,6 +431,37 @@ export async function refreshChain (link, { dir = dataDir() } = {}) {
 }
 
 /**
+ * ASEGURA QUE EL ENLACE TIENE UN ACTA DE CONFIANZA, y la guarda. Sin ella no se sabe a qué
+ * bóvedas sellarles una petición (`vaultKeysOf`), y desde el 2026-12-15 una petición sin sellar
+ * no se manda ni se atiende. La necesita quien NO usa `startRemoteAgent` (que ya la trae sola):
+ * un servicio que solo lee su cajón y un bot que corre por cron.
+ *
+ * Con un acta ya guardada no toca la red. Sin ella la pide UNA vez: esa petición es la única que
+ * sale sin sellar, y solo mientras dura la migración; después toca enrolar de nuevo (el alta trae
+ * el acta). No lanza: devuelve qué pasó.
+ *
+ * @param {AgentLink} link  se muta con el acta
+ * @param {{ dir?: string, request?: typeof requestDevices }} [opts]
+ * @returns {Promise<{ ok: boolean, seq?: number, reason?: string }>}
+ */
+export async function ensureRecord (link, { dir = dataDir(), request = requestDevices } = {}) {
+  if (!link?.device?.privateJwk || !link?.cert || !link?.iss) return { ok: false, reason: 'invalid link' }
+  const have = trustedActaOf(link)
+  if (have) return { ok: true, seq: have.seq }
+  installNodeGlobals(dir)
+  try {
+    const { acta } = await request({ master: link.iss, proxy: link.proxy || DEFAULT_PROXY, device: link.device, cert: link.cert })
+    const r = await keepRecord(link, acta)
+    if (!r.adopt) return { ok: false, reason: 'record not trusted: ' + r.reason }
+    saveLink(dir, link)
+    return { ok: true, seq: link.actaSeq }
+  } catch (err) {
+    const e = /** @type {Error & { code?: string } | undefined} */ (err)
+    return { ok: false, reason: e?.message || e?.code || 'unreachable' }
+  }
+}
+
+/**
  * El enlace como lo esperan `ContentClient.connect({ link })` y `RemoteAgentClient`.
  * @param {AgentLink} link
  * @param {{ dir?: string }} [opts]
@@ -427,4 +470,4 @@ export function clientLink (link, opts) {
   return { id: identityFromLink(link, opts), cert: link.cert, iss: link.iss, proxy: link.proxy || DEFAULT_PROXY }
 }
 
-export default { dataDir, loadLink, saveLink, parseQr, enroll, enrollInteractive, identityFromLink, clientLink, renewLink, renewalReason, storeRenewedCert, refreshChain }
+export default { dataDir, loadLink, saveLink, parseQr, enroll, enrollInteractive, identityFromLink, clientLink, renewLink, renewalReason, storeRenewedCert, refreshChain, ensureRecord }

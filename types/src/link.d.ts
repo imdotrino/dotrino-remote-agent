@@ -88,6 +88,18 @@ export function enroll({ qr, label, dir, ns, onChallenge, timeoutMs }?: {
     timeoutMs?: number | undefined;
 }): Promise<AgentLink>;
 /**
+ * Guarda en el enlace un acta recién llegada SI se puede comprobar (`record.js`). Es la única
+ * puerta por la que entra: el alta, el papel renovado y `ensureRecord` pasan por aquí. Con ella
+ * se sabe a qué bóvedas sellar; el alta la tiraba, y el primer arranque salía sin sellar.
+ * @param {AgentLink} link  se muta
+ * @param {DotrinoActa | null | undefined} candidate
+ * @returns {Promise<{ adopt: boolean, reason: string }>}
+ */
+export function keepRecord(link: AgentLink, candidate: DotrinoActa | null | undefined): Promise<{
+    adopt: boolean;
+    reason: string;
+}>;
+/**
  * ENLAZAR PREGUNTANDO EN LA TERMINAL: pide la invitación de `dotrino-vault pair`, la canjea y,
  * mientras espera, enseña el código que hay que aprobar en la bóveda. Es lo que corre un agente
  * la primera vez (`dotrino-terminal-agent`, `dotrino-remote-desktop-agent`): antes cada uno
@@ -195,6 +207,28 @@ export function refreshChain(link: AgentLink, { dir }?: {
     reason?: string;
 }>;
 /**
+ * ASEGURA QUE EL ENLACE TIENE UN ACTA DE CONFIANZA, y la guarda. Sin ella no se sabe a qué
+ * bóvedas sellarles una petición (`vaultKeysOf`), y desde el 2026-12-15 una petición sin sellar
+ * no se manda ni se atiende. La necesita quien NO usa `startRemoteAgent` (que ya la trae sola):
+ * un servicio que solo lee su cajón y un bot que corre por cron.
+ *
+ * Con un acta ya guardada no toca la red. Sin ella la pide UNA vez: esa petición es la única que
+ * sale sin sellar, y solo mientras dura la migración; después toca enrolar de nuevo (el alta trae
+ * el acta). No lanza: devuelve qué pasó.
+ *
+ * @param {AgentLink} link  se muta con el acta
+ * @param {{ dir?: string, request?: typeof requestDevices }} [opts]
+ * @returns {Promise<{ ok: boolean, seq?: number, reason?: string }>}
+ */
+export function ensureRecord(link: AgentLink, { dir, request }?: {
+    dir?: string;
+    request?: typeof requestDevices;
+}): Promise<{
+    ok: boolean;
+    seq?: number;
+    reason?: string;
+}>;
+/**
  * El enlace como lo esperan `ContentClient.connect({ link })` y `RemoteAgentClient`.
  * @param {AgentLink} link
  * @param {{ dir?: string }} [opts]
@@ -221,6 +255,7 @@ declare namespace _default {
     export { renewalReason };
     export { storeRenewedCert };
     export { refreshChain };
+    export { ensureRecord };
 }
 export default _default;
 export type AgentIdentity = import("./shapes.js").AgentIdentity;
@@ -270,4 +305,5 @@ export type AgentLink = {
      */
     blocked?: string[] | undefined;
 };
+import { requestDevices } from '@dotrino/identity/vault/remote.js';
 import { RENEW_BEFORE_MS } from '../protocol.js';

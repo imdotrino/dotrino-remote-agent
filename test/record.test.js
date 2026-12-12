@@ -7,7 +7,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeDeviceKey } from '@dotrino/identity/capabilities'
 import { genesisActa, applyChanges, sealActa } from '@dotrino/identity/acta'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { adoptRecord } from '../src/record.js'
+import { ensureRecord, keepRecord, loadLink } from '../src/link.js'
 
 const seal = (acta, k) => sealActa({ acta, privateJwk: k.privateJwk })
 
@@ -86,4 +90,36 @@ test('con acta de confianza: nunca hacia atrás', async () => {
 test('sin bóveda fijada no se adopta nada', async () => {
   const { machine, acta } = await account()
   assert.equal((await adoptRecord({ link: {}, candidate: acta, me: machine.publickey })).reason, 'no-pinned-vault')
+})
+
+test('ensureRecord: sin acta la pide una vez, la comprueba y la guarda en disco', async () => {
+  const { vault, machine, acta } = await account()
+  const dir = mkdtempSync(join(tmpdir(), 'ra-record-'))
+  const link = { device: machine, iss: vault.publickey, proxy: 'ws://127.0.0.1:1', cert: { seq: acta.seq } }
+  let asked = 0
+  const request = async () => { asked++; return { acta } }
+  assert.deepEqual(await ensureRecord(link, { dir, request }), { ok: true, seq: acta.seq })
+  assert.deepEqual(await ensureRecord(link, { dir, request }), { ok: true, seq: acta.seq })
+  assert.equal(asked, 1)
+  const saved = loadLink(dir)
+  assert.equal(saved.actaTrusted, true); assert.equal(saved.acta.seq, acta.seq)
+})
+
+test('ensureRecord: un acta que no firmó la bóveda del enlace no se guarda', async () => {
+  const { machine, acta } = await account()
+  const other = await makeDeviceKey()
+  const dir = mkdtempSync(join(tmpdir(), 'ra-record-'))
+  const link = { device: machine, iss: other.publickey, proxy: 'ws://127.0.0.1:1', cert: { seq: acta.seq } }
+  const r = await ensureRecord(link, { dir, request: async () => ({ acta }) })
+  assert.equal(r.ok, false); assert.match(r.reason, /not-sealed-by-pinned-vault/)
+  assert.equal(link.acta, undefined)
+})
+
+test('keepRecord: el acta del alta queda como de confianza; sin acta no cambia nada', async () => {
+  const { vault, machine, acta } = await account()
+  const link = { device: machine, iss: vault.publickey, cert: { seq: acta.seq } }
+  assert.equal((await keepRecord(link, null)).adopt, false)
+  assert.equal(link.actaTrusted, undefined)
+  assert.equal((await keepRecord(link, acta)).adopt, true)
+  assert.equal(link.actaTrusted, true); assert.equal(link.actaSeq, acta.seq)
 })
