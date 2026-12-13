@@ -174,10 +174,15 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
    * (smoke:messenger-ladder, 2026-12-09).
    * @param {Member} m @param {Record<string, unknown>} payload
    */
-  const deliver = (m, payload) => client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP })
+  const deliver = (m, payload) => client.sendSealed([m.pub], payload, { peerEncPub: m.encPub, app: OWN_APP, id: payload.mid })
 
   /**
    * Vigila el acuse de `payload` en `m`; si no llega, lo manda otra vez.
+   *
+   * SOLO SI EL APARATO ESTÁ CONECTADO (dueño, 2026-12-13: un «archivo fantasma» al abrir el
+   * messenger). Apagado, la primera copia ya lo espera en la cola del proxio y en el CDN de la
+   * cuenta; reenviarla dejaba hasta cinco copias del mismo archivo por aparato, y al encenderlo las
+   * bajaba todas. Apagado se sigue mirando, sin mandar nada.
    * @param {Member} m @param {Record<string, unknown>} payload @param {number} tryNo
    */
   const watch = (m, payload, tryNo) => {
@@ -192,7 +197,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
         warn(`own message ${payload.mid} to ${m.label || m.pub.slice(0, 12)} was never acknowledged after ${ACK_TRIES} tries`)
         return
       }
-      try { await deliver(m, payload) }
+      try { if (await client.locate(m.pub, { app: OWN_APP })) { if (unacked.has(key)) await deliver(m, payload) } }
       catch (e) { warn(`own message ${payload.mid} resend failed: ${/** @type {Error} */ (e).message}`) }
       if (unacked.has(key)) watch(m, payload, tryNo + 1)
     }, wait)

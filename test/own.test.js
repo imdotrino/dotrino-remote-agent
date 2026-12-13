@@ -18,10 +18,12 @@ const VAULT = { pub: k('vault'), encPub: k('vault-enc'), cn: 'vault', vault: MAS
 const NOENC = { pub: k('noenc'), label: 'Viejo' }
 const acta = { members: [MASTER, { pub: ME, encPub: k('me-enc') }, PHONE, LAPTOP, VAULT, NOENC] }
 
-function fakeClient () {
+function fakeClient ({ online = true } = {}) {
   const sent = []
   return {
     sent,
+    online,
+    async locate () { return this.online ? 'T-LIVE' : null },
     pubkeyOfToken: () => null,
     async sendSealed (to, payload, opts) { sent.push({ to, payload, opts }) }
   }
@@ -165,6 +167,21 @@ test('lo que no se acusa se manda otra vez, por pubkey, con el mismo mid (Androi
   await own.handle('T', { type: 'DM_ACK', id: r.id }, { sealed: true, fromPubkey: PHONE.pub, senderEncPub: PHONE.encPub })
   assert.equal(timers.live.size, 0)
   assert.deepEqual(own.pending(), [])
+})
+
+test('a un aparato apagado no se le reenvía: su copia ya espera en la cola (el «archivo fantasma»)', async () => {
+  const client = fakeClient({ online: false }); const timers = fakeTimers()
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, timers })
+  const r = await own.send({ text: 'v', to: 'Teléfono' })
+  assert.equal(client.sent[0].opts.id, r.id, 'el id del mensaje va en el sobre: quien ya lo tiene no lo baja otra vez')
+  await timers.run(); await timers.run()
+  assert.equal(client.sent.length, 1, 'ni una copia de más')
+  assert.deepEqual(own.pending().map((p) => p.id), [r.id], 'pero se sigue mirando')
+  // Se enciende y no lo acusa (murió a mitad): ahora sí se le manda otra vez.
+  client.online = true
+  await timers.run()
+  assert.equal(client.sent.length, 2)
+  own.close()
 })
 
 test('acusado a tiempo, no se repite; sin acuse tras los intentos, se dice', async () => {
