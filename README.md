@@ -23,14 +23,9 @@ Provee lo común — y **solo** eso:
 - **El TURN y el buzón del perfil** (`src/transport.js`): el agente los saca del cajón `transport`
   de su bóveda con la llave de cifrado de su enlace, y `identityFromLink(link).transport` da lo mismo
   a un cliente Node. Lo recibe todo aparato de la cuenta (identity ≥ 0.144.0); sin TURN ni buzón
-  configurados va por directo y por el proxio (hasta 768 KB).
-- **El servidor propio** (`src/ephemeral.js`, `@dotrino/remote-agent/ephemeral`): con
-  `TUNNEL_PROVIDER` (`cloudflare` o `ngrok`, el que va primero; ngrok necesita `NGROK_AUTHTOKEN`) en el cajón `transport`, el agente
-  levanta solo un servidor HTTP local y lo saca por un túnel; su buzón es ese servidor en vez de un
-  bucket, y lo grande se pide aquí, al que lo envía. Subir pide un token de un solo objeto; bajar es
-  abierto (va cifrado, el nombre es aleatorio y caduca a las 24 h). `cloudflared` se baja una vez,
-  versión fija y comprobada por su hash; `ngrok` tiene que estar en el PATH. Si el primero no abre se
-  prueba el otro, y el envío falla solo cuando fallan todos.
+  configurados va por directo y por el proxio en partes (25 MB en vivo, 8 MB en la cola). El
+  servidor propio detrás de un túnel (`TUNNEL_PROVIDER`, Cloudflare/ngrok, 0.49.0–0.60.0) se quitó en
+  0.61.0: sus límites eran muy bajos.
 - **Autodescubrimiento** de agentes por label (`listVaultDevices` + filtro).
 - **Auditoría** (`sessions.log` JSONL).
 

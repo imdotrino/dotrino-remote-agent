@@ -308,7 +308,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
         failed.push({ pub: m.pub, label: m.label || null, code: e.code || 'send-failed', error: e.message })
         // SI EL ARCHIVO NO SALE, EL APARATO SE ENTERA (dueño, 2026-12-15: «si falla el transporte
         // debería notificar a messenger»). Un texto corto sí cabe por el proxio aunque el camino
-        // del archivo (túnel, buzón, TURN) esté caído; en el mismo hilo y con el mismo contexto.
+        // del archivo (buzón, TURN) esté caído; en el mismo hilo y con el mismo contexto.
         if (file) {
           /** @type {Record<string, unknown>} */
           const notice = { type: DM, mid: globalThis.crypto.randomUUID(), text: failureNotice(text, file, e), ts: Date.now() }

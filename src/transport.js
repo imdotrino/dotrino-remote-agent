@@ -9,13 +9,11 @@
  * navegador (`identity.transport`).
  *
  * Si la bóveda no da el cajón, esto falla con `no-transport-permission`. El pilar lo toma como
- * «sin TURN ni buzón»: sigue por directo y por el proxio hasta 768 KB.
+ * «sin TURN ni buzón»: sigue por directo y por el proxio en partes (25 MB en vivo, 8 MB en la cola).
  *
- * EL BUZÓN PROPIO (ephemeral.js): con `TUNNEL_PROVIDER` en el cajón, el buzón es un servidor de
- * esta máquina detrás de un túnel, y lo grande se pide aquí (al que lo envía). Sin él, el bucket
- * del perfil (`MAILBOX_*`).
+ * El buzón es el bucket del perfil (`MAILBOX_*`). El servidor propio detrás de un túnel
+ * (Cloudflare/ngrok, `TUNNEL_PROVIDER`) se quitó el 2026-12-15: sus límites eran muy bajos.
  */
-import { ephemeralServer, tunnelConfig } from './ephemeral.js'
 import { requestDrawer } from '@dotrino/identity/vault/remote.js'
 import { DEFAULT_PROXY } from '../protocol.js'
 import { pubkeyId } from '@dotrino/identity/capabilities'
@@ -29,7 +27,7 @@ const DRAWER_CACHE_MS = 5 * 60 * 1000
  * La opción `transport` de `@dotrino/proxy-client` para un agente enrolado a una bóveda.
  * Un enlace propio (sin bóveda) no tiene perfil del que sacarlo: devuelve `null` y se dice.
  * @param {AgentLink} link
- * @param {{ requestDrawer?: typeof requestDrawer, openDrawer?: (sealed: any, opts: any) => Promise<Record<string, string>>, ephemeral?: typeof ephemeralServer, log?: (m: string) => void }} [deps]
+ * @param {{ requestDrawer?: typeof requestDrawer, openDrawer?: (sealed: any, opts: any) => Promise<Record<string, string>> }} [deps]
  *   solo para las pruebas: la bóveda de mentira. En producción, los del pilar.
  * @returns {{ ice: () => Promise<any>, mailbox: () => Promise<any> } | null}
  */
@@ -41,8 +39,6 @@ export function linkTransport (link, deps = {}) {
   let cache = null
   /** @type {Promise<Record<string, string>> | null} */
   let pending = null
-  /** @type {{ key: string, server: ReturnType<typeof ephemeralServer> } | null} */
-  let own = null
 
   async function vars () {
     if (cache && Date.now() - cache.at < DRAWER_CACHE_MS) return cache.vars
@@ -75,40 +71,14 @@ export function linkTransport (link, deps = {}) {
     try { return await pending } finally { pending = null }
   }
 
-  /**
-   * El servidor efímero de la configuración `v`, o null si el perfil no tiene túnel. Uno por
-   * configuración: si el perfil cambia de túnel, se cierra el viejo.
-   * @param {Record<string, string>} v
-   */
-  function ownServer (v) {
-    const tun = tunnelConfig(v)
-    if (!tun) {
-      own?.server.close()
-      own = null
-      return null
-    }
-    const key = `${tun.providers.join(',')}:${tun.ngrokToken || ''}`
-    if (own?.key !== key) {
-      own?.server.close()
-      own = { key, server: (deps.ephemeral || ephemeralServer)({ ...tun, log: deps.log || ((m) => console.log(m)) }) }
-    }
-    return own.server
-  }
-
   return {
     async ice () {
       const v = await vars()
-      // EL TÚNEL SE ABRE AL LEER LA CONFIGURACIÓN, no con el primer archivo: uno rápido de
-      // Cloudflare tarda ~1,5 min en publicarse (2026-12-09), y eso se lo comería el que envía.
-      // `ice()` es lo primero que se pide al arrancar y al cambiar el cajón.
-      ownServer(v)?.warm()
       const { iceServersFrom } = await import('@dotrino/proxy-client')
       return iceServersFrom(v, { who: await pubkeyId(link.device.publickey) })
     },
     async mailbox () {
       const v = await vars()
-      const server = ownServer(v)
-      if (server) return server.mailbox()
       const { mailboxUrlsFrom } = await import('@dotrino/proxy-client')
       return mailboxUrlsFrom(v)
     }
