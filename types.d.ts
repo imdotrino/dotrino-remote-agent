@@ -100,7 +100,7 @@ declare module '@dotrino/vault/service' {
   }
   export function vaultUpdateHooks (o: {
     product: string, log?: (m: string) => void, dir?: string, proxyUrl?: string, masterPubkey?: string,
-    device?: unknown, cert?: unknown, _ask?: unknown, _done?: unknown, _root?: unknown
+    device?: unknown, cert?: unknown, acta?: unknown, _ask?: unknown, _done?: unknown, _root?: unknown
   }): UpdateHooks
 }
 
