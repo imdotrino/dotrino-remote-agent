@@ -15,9 +15,11 @@
  *
  * El servidor borra lo caducado él solo; nadie más borra.
  *
- * Túnel (`TUNNEL_PROVIDER`): solo `cloudflare` (Quick Tunnel: gratis, sin cuenta; el binario
- * `cloudflared` se baja una vez, versión fija y comprobada por su hash). ngrok se quitó el
- * 2026-12-15 (dueño): su plan gratis se acabó y dejó sin archivos grandes al terminal.
+ * Túneles: `cloudflare` (Quick Tunnel: gratis, sin cuenta; el binario `cloudflared` se baja una
+ * vez, versión fija y comprobada por su hash; siempre disponible) y `ngrok` (si el cajón tiene
+ * `NGROK_AUTHTOKEN`; el binario `ngrok` en el PATH). `TUNNEL_PROVIDER` dice cuál va PRIMERO; si
+ * no abre, se prueba el siguiente, y solo falla cuando fallan todos (dueño, 2026-12-15: el plan
+ * gratis de ngrok se acabó y el terminal se quedó sin archivos grandes, con Cloudflare al lado).
  */
 import http from 'node:http'
 import fs from 'node:fs'
@@ -27,7 +29,7 @@ import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import dns from 'node:dns'
 
-export const TUNNEL_PROVIDERS = /** @type {const} */ (['cloudflare'])
+export const TUNNEL_PROVIDERS = /** @type {const} */ (['cloudflare', 'ngrok'])
 export const EPHEMERAL_TTL_MS = 24 * 3600 * 1000
 export const EPHEMERAL_MAX_BYTES = 512 * 1024 * 1024
 const TUNNEL_WAIT_MS = 45_000
@@ -35,6 +37,19 @@ const TUNNEL_WAIT_MS = 45_000
 const TUNNEL_DNS_WAIT_MS = 120_000
 /** Ya publicado el nombre, lo que se espera a que /health conteste desde aquí. */
 const TUNNEL_HEALTH_WAIT_MS = 90_000
+/** La espera de `warm` tras el primer fallo del túnel; se dobla con cada fallo hasta el tope. */
+const TUNNEL_RETRY_MS = 60_000
+const TUNNEL_RETRY_MAX_MS = 30 * 60_000
+/** Antes de un envío se comprueba el túnel, salvo que se haya hecho hace menos de esto. */
+const HEALTH_RECHECK_MS = 60_000
+
+/** @param {string} url @param {string} body */
+async function defaultCheck (url, body) {
+  try {
+    const r = await fetch(`${url.replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(8000) })
+    return r.ok && (await r.text()) === body
+  } catch (_) { return false }
+}
 
 /**
  * CLOUDFLARED, VERSIÓN FIJA. Es un binario de un tercero: se baja de su release y se comprueba
@@ -59,31 +74,43 @@ const fail = (msg, code) => Object.assign(new Error(msg), { code })
 /**
  * ¿Pide el perfil servidor propio? Devuelve la config, `null` si no lo pide, o lanza si está a medias.
  * @param {Record<string, string>} vars
- * @returns {{ provider: 'cloudflare' } | null}
+ * `providers`: el de `TUNNEL_PROVIDER` primero y después los demás que se pueden usar (ngrok, solo
+ * con su token).
+ * @returns {{ providers: Provider[], ngrokToken: string | null } | null}
  */
 export function tunnelConfig (vars) {
-  const provider = String(vars?.TUNNEL_PROVIDER || '').trim()
-  if (!provider) return null
-  if (!TUNNEL_PROVIDERS.includes(/** @type {any} */ (provider))) throw fail(`transport: TUNNEL_PROVIDER must be cloudflare, not "${provider}"`, 'transport-unknown-provider')
-  return { provider: 'cloudflare' }
+  const first = String(vars?.TUNNEL_PROVIDER || '').trim()
+  if (!first) return null
+  if (!TUNNEL_PROVIDERS.includes(/** @type {any} */ (first))) throw fail(`transport: TUNNEL_PROVIDER must be cloudflare or ngrok, not "${first}"`, 'transport-unknown-provider')
+  const ngrokToken = String(vars.NGROK_AUTHTOKEN || '').trim() || null
+  if (first === 'ngrok' && !ngrokToken) throw fail('transport: TUNNEL_PROVIDER=ngrok needs NGROK_AUTHTOKEN', 'transport-incomplete')
+  const usable = TUNNEL_PROVIDERS.filter((p) => p !== 'ngrok' || ngrokToken)
+  const providers = /** @type {Provider[]} */ ([first, ...usable.filter((p) => p !== first)])
+  return { providers, ngrokToken }
 }
+
+/** @typedef {'cloudflare' | 'ngrok'} Provider */
 
 /** Las URLs públicas que imprime cada túnel al arrancar. */
 export const TUNNEL_URL_RE = {
   // `api.trycloudflare.com` es a quien cloudflared PIDE el túnel, y lo escribe en su salida
   // (sobre todo si falla): no es la URL del túnel.
-  cloudflare: /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/
+  cloudflare: /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/,
+  ngrok: /"url":"(https:\/\/[^"]+)"/
 }
 
 /**
  * @typedef {object} EphemeralOptions
- * @property {'cloudflare'} provider
+ * @property {Provider[]} providers  en orden: si uno no abre, el siguiente
+ * @property {string | null} [ngrokToken]
  * @property {string} [dir]       dónde se guardan los objetos (por defecto ~/.dotrino/ephemeral/<pid>)
  * @property {string} [binDir]    dónde se deja cloudflared (por defecto ~/.dotrino/bin)
  * @property {number} [ttlMs]
  * @property {number} [maxBytes]
  * @property {(msg: string) => void} [log]
- * @property {(port: number) => Promise<{ url: string, close: () => void }>} [openTunnel]  solo para las pruebas
+ * @property {(port: number, provider: Provider) => Promise<{ url: string, close: () => void }>} [openTunnel]  solo para las pruebas
+ * @property {() => number} [now]  solo para las pruebas
+ * @property {(url: string, body: string) => Promise<boolean>} [check]  solo para las pruebas
  */
 
 /**
@@ -94,6 +121,7 @@ export function ephemeralServer (opts) {
   const ttlMs = opts.ttlMs ?? EPHEMERAL_TTL_MS
   const maxBytes = opts.maxBytes ?? EPHEMERAL_MAX_BYTES
   const log = opts.log || (() => {})
+  const now = opts.now || Date.now
   const dir = opts.dir || path.join(os.homedir(), '.dotrino', 'ephemeral', String(process.pid))
   const secret = crypto.randomBytes(32)
   // Lo que contesta /health: así se sabe que la URL del túnel llega a ESTE servidor y no a
@@ -173,23 +201,58 @@ export function ephemeralServer (opts) {
     const server = http.createServer(handle)
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve(null)) })
     const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
-    let tunnel
-    try {
-      tunnel = await (opts.openTunnel || ((p) => openTunnel(opts.provider, p, { binDir: opts.binDir, log, healthBody })))(port)
-    } catch (e) {
-      server.close()
-      throw e
+    // Si el túnel se cae ya abierto, se olvida: el próximo envío abre otro (y prueba en orden).
+    const onExit = () => { if (live?.server === server) { server.close(); live = null } }
+    const open = opts.openTunnel || ((/** @type {number} */ p, /** @type {Provider} */ prov) => openTunnel(prov, p, { ngrokToken: opts.ngrokToken, binDir: opts.binDir, log, healthBody, onExit }))
+    let tunnel = null
+    let used = null
+    const errors = []
+    for (const prov of opts.providers) {
+      try {
+        tunnel = await open(port, prov)
+        used = prov
+        break
+      } catch (e) {
+        const msg = /** @type {Error} */ (e)?.message || String(e)
+        errors.push(`${prov}: ${msg}`)
+        log(`[ephemeral] ${prov} did not open, ${opts.providers.indexOf(prov) < opts.providers.length - 1 ? 'trying the next one' : 'no more tunnels'}: ${msg}`)
+      }
     }
-    log(`[ephemeral] serving through ${opts.provider}: ${tunnel.url}`)
+    if (!tunnel) {
+      server.close()
+      throw fail(`tunnel: every tunnel failed (${errors.join(' | ')})`, 'tunnel-failed')
+    }
+    log(`[ephemeral] serving through ${used}: ${tunnel.url}`)
     gcTimer = setInterval(gc, 10 * 60 * 1000)
     gcTimer.unref?.()
     return { server, port, tunnel }
   }
 
+  // TRAS UN FALLO, `warm` espera antes de volver a abrir el túnel: 1 min, y el doble cada vez hasta
+  // 30 min. Se llama con cada `ice()`, y sin esto el agente pedía un túnel nuevo cientos de veces
+  // por hora: Cloudflare contesta 429 a eso (2026-12-15). Un envío (`mailbox`) no espera.
+  let failures = 0
+  let retryAt = 0
+
+  /** Lo comprobado hace menos de esto no se vuelve a preguntar. */
+  let checkedAt = 0
+  /** ¿La URL pública del túnel sigue llegando a ESTE servidor? @param {Live} l */
+  async function reaches (l) {
+    if (now() - checkedAt < HEALTH_RECHECK_MS) return true
+    const ok = await (opts.check || defaultCheck)(l.tunnel.url, healthBody)
+    if (ok) checkedAt = now()
+    return ok
+  }
+
   /** @returns {Promise<Live>} */
   async function ensure () {
     if (live) return live
-    if (!starting) starting = start().then((l) => { live = l; return l }).finally(() => { starting = null })
+    if (!starting) {
+      starting = start()
+        .then((l) => { live = l; failures = 0; retryAt = 0; checkedAt = now(); return l })
+        .catch((e) => { failures++; retryAt = now() + Math.min(TUNNEL_RETRY_MAX_MS, TUNNEL_RETRY_MS * 2 ** (failures - 1)); throw e })
+        .finally(() => { starting = null })
+    }
     return starting
   }
 
@@ -198,6 +261,13 @@ export function ephemeralServer (opts) {
     async mailbox () {
       // Si el arranque anticipado (`warm`) falló, este envío lo intenta otra vez en vez de
       // heredar ese fallo.
+      // ANTES DE DAR LA URL, ¿SIGUE LLEGANDO AQUÍ? Un túnel abierto puede dejar de llegar sin
+      // caerse (ngrok contestaba 403 al acabarse su plan). Se pregunta a /health por la URL
+      // pública, como al abrirlo; si no contesta lo esperado, se cierra y se abre otro.
+      if (live && !(await reaches(live))) {
+        log(`[ephemeral] ${live.tunnel.url} no longer reaches this machine: opening another tunnel`)
+        live.tunnel.close(); live.server.close(); live = null
+      }
       const l = await ensure().catch(() => ensure())
       const id = crypto.randomBytes(16).toString('hex')
       return {
@@ -211,6 +281,7 @@ export function ephemeralServer (opts) {
      * siguiente `mailbox()` lo vuelve a intentar (y ese sí devuelve el error a quien envía).
      */
     warm () {
+      if (!live && !starting && now() < retryAt) return
       ensure().catch((e) => log(`[ephemeral] the tunnel did not open: ${e?.message || e}`))
     },
     /** La URL pública, si ya arrancó. */
@@ -225,17 +296,18 @@ export function ephemeralServer (opts) {
 
 /**
  * Levanta el túnel hacia `port` y espera a que su URL conteste.
- * @param {'cloudflare'} provider
+ * @param {Provider} provider
  * @param {number} port
- * @param {{ binDir?: string, log?: (m: string) => void, healthBody?: string }} opts
+ * @param {{ ngrokToken?: string | null, binDir?: string, log?: (m: string) => void, healthBody?: string, onExit?: () => void }} opts
  *   `healthBody`: lo que contesta el /health del servidor local; la URL vale solo si devuelve eso.
+ *   `onExit`: el túnel se cayó después de abrir.
  * @returns {Promise<{ url: string, close: () => void }>}
  */
-export async function openTunnel (provider, port, { binDir, log = () => {}, healthBody } = {}) {
-  if (provider !== 'cloudflare') throw fail(`tunnel: unknown provider "${provider}"`, 'transport-unknown-provider')
+export async function openTunnel (provider, port, { ngrokToken, binDir, log = () => {}, healthBody, onExit } = {}) {
   const local = `http://127.0.0.1:${port}`
-  const cmd = await ensureCloudflared(binDir, log)
-  const args = ['tunnel', '--no-autoupdate', '--url', local]
+  const [cmd, args] = provider === 'cloudflare'
+    ? [await ensureCloudflared(binDir, log), ['tunnel', '--no-autoupdate', '--url', local]]
+    : ['ngrok', ['http', local, '--authtoken', String(ngrokToken), '--log', 'stdout', '--log-format', 'json']]
   const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
   const close = () => { try { child.kill() } catch (_) {} }
   process.once('exit', close)
@@ -245,7 +317,7 @@ export async function openTunnel (provider, port, { binDir, log = () => {}, heal
     const onData = (/** @type {Buffer} */ d) => {
       buf = (buf + d.toString()).slice(-8192)
       const m = TUNNEL_URL_RE[provider].exec(buf)
-      if (m) { clearTimeout(timer); resolve(m[0]) }
+      if (m) { clearTimeout(timer); resolve(m[1] || m[0]) }
     }
     child.stdout.on('data', onData)
     child.stderr.on('data', onData)
@@ -257,11 +329,13 @@ export async function openTunnel (provider, port, { binDir, log = () => {}, heal
   // existe» 60 s (TTL negativo de trycloudflare.com), y lo mismo el router para el resto de la
   // red. Por eso primero se pregunta a los servidores AUTORITATIVOS de la zona, que no dejan
   // nada en caché, y solo con el nombre ya publicado se comprueba /health.
-  try {
-    await waitPublished(new URL(url).hostname, 'trycloudflare.com', Date.now() + TUNNEL_DNS_WAIT_MS)
-  } catch (e) {
-    close()
-    throw e
+  if (provider === 'cloudflare') {
+    try {
+      await waitPublished(new URL(url).hostname, 'trycloudflare.com', Date.now() + TUNNEL_DNS_WAIT_MS)
+    } catch (e) {
+      close()
+      throw e
+    }
   }
   const end = Date.now() + TUNNEL_HEALTH_WAIT_MS
   let last = 'no answer'
@@ -275,7 +349,7 @@ export async function openTunnel (provider, port, { binDir, log = () => {}, heal
     await new Promise((r) => setTimeout(r, 1500))
   }
   child.removeAllListeners('exit')
-  child.once('exit', (code) => log(`[ephemeral] the ${provider} tunnel exited (${code})`))
+  child.once('exit', (code) => { log(`[ephemeral] the ${provider} tunnel exited (${code})`); onExit?.() })
   return { url: /** @type {string} */ (url), close }
 }
 

@@ -1,4 +1,12 @@
 /**
+ * El aviso que recibe un aparato cuando su archivo no salió: qué archivo, cuánto pesa y por qué
+ * (el `code` del pilar, que se puede buscar). Lleva el texto que acompañaba al archivo.
+ * @param {string} text @param {OwnFile} file @param {Error & { code?: string }} e
+ */
+export function failureNotice(text: string, file: OwnFile, e: Error & {
+    code?: string;
+}): string;
+/**
  * Los aparatos a los que se les puede escribir: miembros con llave de cifrado, que no son yo
  * ni un servicio. Lo que no tiene `encPub` no puede abrir nada, así que no se cuenta.
  * @param {{ members?: Member[] } | null} acta

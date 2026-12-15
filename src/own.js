@@ -48,6 +48,19 @@ export const DM_ACK = 'DM_ACK'
 const fail = (code, message) => Object.assign(new Error(message), { code })
 
 /**
+ * El aviso que recibe un aparato cuando su archivo no salió: qué archivo, cuánto pesa y por qué
+ * (el `code` del pilar, que se puede buscar). Lleva el texto que acompañaba al archivo.
+ * @param {string} text @param {OwnFile} file @param {Error & { code?: string }} e
+ */
+export function failureNotice (text, file, e) {
+  const mb = (file.data.byteLength / 1048576).toFixed(1)
+  const why = e.code || e.message || 'send-failed'
+  const lines = [`⚠ No te llegó «${file.name}» (${mb} MB): falló el transporte (${why}).`, `⚠ «${file.name}» (${mb} MB) did not reach you: the transport failed (${why}).`]
+  if (text) lines.push('', text)
+  return lines.join('\n')
+}
+
+/**
  * Los aparatos a los que se les puede escribir: miembros con llave de cifrado, que no son yo
  * ni un servicio. Lo que no tiene `encPub` no puede abrir nada, así que no se cuenta.
  * @param {{ members?: Member[] } | null} acta
@@ -293,6 +306,17 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
       } catch (thrown) {
         const e = /** @type {Error & { code?: string }} */ (thrown)
         failed.push({ pub: m.pub, label: m.label || null, code: e.code || 'send-failed', error: e.message })
+        // SI EL ARCHIVO NO SALE, EL APARATO SE ENTERA (dueño, 2026-12-15: «si falla el transporte
+        // debería notificar a messenger»). Un texto corto sí cabe por el proxio aunque el camino
+        // del archivo (túnel, buzón, TURN) esté caído; en el mismo hilo y con el mismo contexto.
+        if (file) {
+          /** @type {Record<string, unknown>} */
+          const notice = { type: DM, mid: globalThis.crypto.randomUUID(), text: failureNotice(text, file, e), ts: Date.now() }
+          if (context) notice.ctx = context
+          if (room) notice.chat = room
+          try { await deliver(m, notice); watch(m, notice, 1) }
+          catch (e2) { warn(`own failure notice to ${m.label || m.pub.slice(0, 12)} failed too: ${/** @type {Error} */ (e2).message}`) }
+        }
       }
     }
     if (!sentTo.length) throw fail(failed[0]?.code || 'send-failed', failed[0]?.error || 'could not send to any device')

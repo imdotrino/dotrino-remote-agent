@@ -270,3 +270,26 @@ test('un chat por persona: `chat` sale en el mensaje y vuelve con la respuesta',
   assert.equal(got.length, 2, 'un chat roto no se entrega')
   own.close()
 })
+
+test('si el archivo no sale, al aparato le llega un texto que dice qué no llegó y por qué', async () => {
+  const sent = []
+  const client = {
+    pubkeyOfToken: () => null,
+    async sendSealed (to, payload, opts) {
+      // El camino del archivo (túnel, buzón) está caído; un texto corto sí sale por el proxio.
+      if (payload.file) throw Object.assign(new Error('no way to send this'), { code: 'needs-direct-or-config' })
+      sent.push({ to, payload, opts })
+    }
+  }
+  const timers = { set: () => null, clear: () => {} }
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, timers })
+  const file = { name: 'video.mp4', mime: 'video/mp4', data: new Uint8Array(2 * 1048576) }
+  await assert.rejects(own.send({ text: 'mira esto', file, to: 'Teléfono', ctx: { title: 'Consola 1' } }), (e) => e.code === 'needs-direct-or-config')
+  assert.equal(sent.length, 1)
+  const n = sent[0].payload
+  assert.equal(sent[0].opts.peerEncPub, PHONE.encPub)
+  assert.equal(n.file, undefined)
+  assert.match(n.text, /«video\.mp4» \(2\.0 MB\).*needs-direct-or-config/)
+  assert.match(n.text, /mira esto$/)
+  assert.deepEqual(n.ctx, { title: 'Consola 1' })
+})

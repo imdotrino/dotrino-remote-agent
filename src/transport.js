@@ -87,7 +87,7 @@ export function linkTransport (link, deps = {}) {
       own = null
       return null
     }
-    const key = tun.provider
+    const key = `${tun.providers.join(',')}:${tun.ngrokToken || ''}`
     if (own?.key !== key) {
       own?.server.close()
       own = { key, server: (deps.ephemeral || ephemeralServer)({ ...tun, log: deps.log || ((m) => console.log(m)) }) }

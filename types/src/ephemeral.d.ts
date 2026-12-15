@@ -1,20 +1,26 @@
 /**
  * ¿Pide el perfil servidor propio? Devuelve la config, `null` si no lo pide, o lanza si está a medias.
  * @param {Record<string, string>} vars
- * @returns {{ provider: 'cloudflare' } | null}
+ * `providers`: el de `TUNNEL_PROVIDER` primero y después los demás que se pueden usar (ngrok, solo
+ * con su token).
+ * @returns {{ providers: Provider[], ngrokToken: string | null } | null}
  */
 export function tunnelConfig(vars: Record<string, string>): {
-    provider: "cloudflare";
+    providers: Provider[];
+    ngrokToken: string | null;
 } | null;
 /**
  * @typedef {object} EphemeralOptions
- * @property {'cloudflare'} provider
+ * @property {Provider[]} providers  en orden: si uno no abre, el siguiente
+ * @property {string | null} [ngrokToken]
  * @property {string} [dir]       dónde se guardan los objetos (por defecto ~/.dotrino/ephemeral/<pid>)
  * @property {string} [binDir]    dónde se deja cloudflared (por defecto ~/.dotrino/bin)
  * @property {number} [ttlMs]
  * @property {number} [maxBytes]
  * @property {(msg: string) => void} [log]
- * @property {(port: number) => Promise<{ url: string, close: () => void }>} [openTunnel]  solo para las pruebas
+ * @property {(port: number, provider: Provider) => Promise<{ url: string, close: () => void }>} [openTunnel]  solo para las pruebas
+ * @property {() => number} [now]  solo para las pruebas
+ * @property {(url: string, body: string) => Promise<boolean>} [check]  solo para las pruebas
  */
 /**
  * El servidor efímero, perezoso: no arranca nada hasta el primer `mailbox()`.
@@ -38,16 +44,19 @@ export function ephemeralServer(opts: EphemeralOptions): {
 };
 /**
  * Levanta el túnel hacia `port` y espera a que su URL conteste.
- * @param {'cloudflare'} provider
+ * @param {Provider} provider
  * @param {number} port
- * @param {{ binDir?: string, log?: (m: string) => void, healthBody?: string }} opts
+ * @param {{ ngrokToken?: string | null, binDir?: string, log?: (m: string) => void, healthBody?: string, onExit?: () => void }} opts
  *   `healthBody`: lo que contesta el /health del servidor local; la URL vale solo si devuelve eso.
+ *   `onExit`: el túnel se cayó después de abrir.
  * @returns {Promise<{ url: string, close: () => void }>}
  */
-export function openTunnel(provider: "cloudflare", port: number, { binDir, log, healthBody }?: {
+export function openTunnel(provider: Provider, port: number, { ngrokToken, binDir, log, healthBody, onExit }?: {
+    ngrokToken?: string | null;
     binDir?: string;
     log?: (m: string) => void;
     healthBody?: string;
+    onExit?: () => void;
 }): Promise<{
     url: string;
     close: () => void;
@@ -65,14 +74,19 @@ export function waitPublished(host: string, zone: string, deadline: number, opts
     };
     stepMs?: number;
 }): Promise<void>;
-export const TUNNEL_PROVIDERS: readonly ["cloudflare"];
+export const TUNNEL_PROVIDERS: readonly ["cloudflare", "ngrok"];
 export const EPHEMERAL_TTL_MS: number;
 export const EPHEMERAL_MAX_BYTES: number;
 export namespace TUNNEL_URL_RE {
     let cloudflare: RegExp;
+    let ngrok: RegExp;
 }
 export type EphemeralOptions = {
-    provider: "cloudflare";
+    /**
+     * en orden: si uno no abre, el siguiente
+     */
+    providers: Provider[];
+    ngrokToken?: string | null | undefined;
     /**
      * dónde se guardan los objetos (por defecto ~/.dotrino/ephemeral/<pid>)
      */
@@ -87,8 +101,17 @@ export type EphemeralOptions = {
     /**
      * solo para las pruebas
      */
-    openTunnel?: ((port: number) => Promise<{
+    openTunnel?: ((port: number, provider: Provider) => Promise<{
         url: string;
         close: () => void;
     }>) | undefined;
+    /**
+     * solo para las pruebas
+     */
+    now?: (() => number) | undefined;
+    /**
+     * solo para las pruebas
+     */
+    check?: ((url: string, body: string) => Promise<boolean>) | undefined;
 };
+export type Provider = "cloudflare" | "ngrok";
