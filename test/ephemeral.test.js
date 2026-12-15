@@ -13,20 +13,18 @@ const local = (u) => String(u).replace('https://eph.test', `http://127.0.0.1:${l
 const lfetch = (u, o) => fetch(local(u), o)
 const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'eph-'))
 
-test('tunnelConfig: nada, cloudflare, ngrok sin token y uno desconocido', () => {
+test('tunnelConfig: nada, cloudflare, ngrok (quitado) y uno desconocido', () => {
   assert.equal(tunnelConfig({}), null)
-  assert.deepEqual(tunnelConfig({ TUNNEL_PROVIDER: 'cloudflare' }), { provider: 'cloudflare', ngrokToken: null })
-  assert.throws(() => tunnelConfig({ TUNNEL_PROVIDER: 'ngrok' }), { code: 'transport-incomplete' })
-  assert.deepEqual(tunnelConfig({ TUNNEL_PROVIDER: 'ngrok', NGROK_AUTHTOKEN: 'x' }), { provider: 'ngrok', ngrokToken: 'x' })
+  assert.deepEqual(tunnelConfig({ TUNNEL_PROVIDER: 'cloudflare' }), { provider: 'cloudflare' })
+  assert.throws(() => tunnelConfig({ TUNNEL_PROVIDER: 'ngrok', NGROK_AUTHTOKEN: 'x' }), { code: 'transport-unknown-provider' })
   assert.throws(() => tunnelConfig({ TUNNEL_PROVIDER: 'ftp' }), { code: 'transport-unknown-provider' })
 })
 
-test('las URLs de cada túnel se reconocen en lo que imprimen', () => {
+test('la URL del túnel se reconoce en lo que imprimen', () => {
   assert.equal(TUNNEL_URL_RE.cloudflare.exec('INF |  https://red-blue-cat.trycloudflare.com  |')[0], 'https://red-blue-cat.trycloudflare.com')
   // La API a la que cloudflared pide el túnel no es el túnel (smoke:messenger-ladder, 2026-12-09).
   assert.equal(TUNNEL_URL_RE.cloudflare.exec('ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": EOF'), null)
   assert.equal(TUNNEL_URL_RE.cloudflare.exec('Post "https://api.trycloudflare.com/tunnel"\nINF |  https://red-blue-cat.trycloudflare.com  |')[0], 'https://red-blue-cat.trycloudflare.com')
-  assert.equal(TUNNEL_URL_RE.ngrok.exec('{"lvl":"info","msg":"started tunnel","url":"https://ab12.ngrok-free.app"}')[1], 'https://ab12.ngrok-free.app')
 })
 
 test('subir pide el token de ESE objeto; bajar es abierto; lo bajado se abre con la llave del aviso', async () => {

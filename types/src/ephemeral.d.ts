@@ -1,16 +1,14 @@
 /**
  * ¿Pide el perfil servidor propio? Devuelve la config, `null` si no lo pide, o lanza si está a medias.
  * @param {Record<string, string>} vars
- * @returns {{ provider: 'cloudflare' | 'ngrok', ngrokToken: string | null } | null}
+ * @returns {{ provider: 'cloudflare' } | null}
  */
 export function tunnelConfig(vars: Record<string, string>): {
-    provider: "cloudflare" | "ngrok";
-    ngrokToken: string | null;
+    provider: "cloudflare";
 } | null;
 /**
  * @typedef {object} EphemeralOptions
- * @property {'cloudflare' | 'ngrok'} provider
- * @property {string | null} [ngrokToken]
+ * @property {'cloudflare'} provider
  * @property {string} [dir]       dónde se guardan los objetos (por defecto ~/.dotrino/ephemeral/<pid>)
  * @property {string} [binDir]    dónde se deja cloudflared (por defecto ~/.dotrino/bin)
  * @property {number} [ttlMs]
@@ -40,14 +38,13 @@ export function ephemeralServer(opts: EphemeralOptions): {
 };
 /**
  * Levanta el túnel hacia `port` y espera a que su URL conteste.
- * @param {'cloudflare' | 'ngrok'} provider
+ * @param {'cloudflare'} provider
  * @param {number} port
- * @param {{ ngrokToken?: string | null, binDir?: string, log?: (m: string) => void, healthBody?: string }} opts
+ * @param {{ binDir?: string, log?: (m: string) => void, healthBody?: string }} opts
  *   `healthBody`: lo que contesta el /health del servidor local; la URL vale solo si devuelve eso.
  * @returns {Promise<{ url: string, close: () => void }>}
  */
-export function openTunnel(provider: "cloudflare" | "ngrok", port: number, { ngrokToken, binDir, log, healthBody }?: {
-    ngrokToken?: string | null;
+export function openTunnel(provider: "cloudflare", port: number, { binDir, log, healthBody }?: {
     binDir?: string;
     log?: (m: string) => void;
     healthBody?: string;
@@ -68,16 +65,14 @@ export function waitPublished(host: string, zone: string, deadline: number, opts
     };
     stepMs?: number;
 }): Promise<void>;
-export const TUNNEL_PROVIDERS: readonly ["cloudflare", "ngrok"];
+export const TUNNEL_PROVIDERS: readonly ["cloudflare"];
 export const EPHEMERAL_TTL_MS: number;
 export const EPHEMERAL_MAX_BYTES: number;
 export namespace TUNNEL_URL_RE {
     let cloudflare: RegExp;
-    let ngrok: RegExp;
 }
 export type EphemeralOptions = {
-    provider: "cloudflare" | "ngrok";
-    ngrokToken?: string | null | undefined;
+    provider: "cloudflare";
     /**
      * dónde se guardan los objetos (por defecto ~/.dotrino/ephemeral/<pid>)
      */
