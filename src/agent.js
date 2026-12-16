@@ -19,6 +19,7 @@
  * riesgo. Los payloads de dominio viajan cifrados E2E (../e2e.js) dentro del tipo
  * `DATA` genérico — el agente NO sabe nada de PTY ni de IA.
  */
+import { capOwnLog } from './logcap.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { verifyChain, signWithDevice, verifyDeviceSig, pubkeyId, keyLabel } from '@dotrino/identity/capabilities'
@@ -201,6 +202,8 @@ export async function startRemoteAgent (opts = {}) {
       log: opts.quiet ? () => {} : (/** @type {any[]} */ ...a) => console.log('[remote-agent]', ...a)
     })
     : null
+  // El registro (`agent.log`, la salida de este proceso) no crece sin tope: ver `logcap.js`.
+  if (!opts.link) capOwnLog()
   try {
     return await runRemoteAgent(opts, dir, loaded, ownVault)
   } catch (e) { ownVault?.close(); throw e }
