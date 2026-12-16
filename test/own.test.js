@@ -201,6 +201,17 @@ test('acusado a tiempo, no se repite; sin acuse tras los intentos, se dice', asy
   own.close()
 })
 
+test('un archivo que nunca se acusó tras los intentos: al aparato le llega el aviso de que no le llegó', async () => {
+  const client = fakeClient(); const timers = fakeTimers()
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, timers })
+  const r = await own.send({ text: 'mira', file: { name: 'v.mp4', mime: 'video/mp4', data: new Uint8Array(1048576) }, to: 'Teléfono' })
+  for (let i = 0; i < ACK_TRIES; i++) await timers.run()
+  const notice = client.sent.find((x) => x.payload.mid !== r.id)
+  assert.ok(notice, 'salió el aviso')
+  assert.match(notice.payload.text, /No te llegó «v\.mp4».*never-acknowledged/)
+  own.close()
+})
+
 test('a cada aparato por su pubkey: el proxio lo da a todas sus sesiones vivas o lo encola (nunca a un token suelto)', async () => {
   const byToken = []; const byPub = []
   const client = {

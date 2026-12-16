@@ -208,6 +208,9 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
       if (tryNo >= ACK_TRIES) {
         unacked.delete(key)
         warn(`own message ${payload.mid} to ${m.label || m.pub.slice(0, 12)} was never acknowledged after ${ACK_TRIES} tries`)
+        // UN ARCHIVO QUE NUNCA SE ACUSÓ TAMPOCO QUEDA MUDO (dueño, 2026-12-16): cada reenvío ya subió
+        // de escalón en el pilar; si ni así llegó, el aparato recibe el aviso de que no le llegó.
+        if (payload.file) await tellFailed(m, payload, Object.assign(new Error('never-acknowledged'), { code: 'never-acknowledged' }))
         return
       }
       try { if (await client.locate(m.pub, { app: OWN_APP })) { if (unacked.has(key)) await deliver(m, payload) } }

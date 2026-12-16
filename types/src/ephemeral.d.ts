@@ -21,6 +21,7 @@ export function tunnelConfig(vars: Record<string, string>): {
  * @property {(port: number, provider: Provider) => Promise<{ url: string, close: () => void }>} [openTunnel]  solo para las pruebas
  * @property {() => number} [now]  solo para las pruebas
  * @property {(url: string, body: string) => Promise<boolean>} [check]  solo para las pruebas
+ * @property {string} [limitsFile]  dónde se apuntan los 429 (por defecto ~/.dotrino/tunnel-limits.json)
  */
 /**
  * El servidor efímero, perezoso: no arranca nada hasta el primer `mailbox()`.
@@ -77,6 +78,13 @@ export function waitPublished(host: string, zone: string, deadline: number, opts
 export const TUNNEL_PROVIDERS: readonly ["cloudflare", "ngrok"];
 export const EPHEMERAL_TTL_MS: number;
 export const EPHEMERAL_MAX_BYTES: number;
+/**
+ * UN 429 SE RESPETA (dueño, 2026-12-16: «que se eviten los 429»). Si el proveedor dice que se le
+ * piden demasiados túneles, no se le vuelve a pedir en este rato, en ningún proceso de esta máquina
+ * (se apunta en `~/.dotrino/tunnel-limits.json`, que lee también el agente que arranca después).
+ */
+export const TUNNEL_RATE_LIMIT_MS: number;
+export function isRateLimited(e: unknown): boolean;
 export namespace TUNNEL_URL_RE {
     let cloudflare: RegExp;
     let ngrok: RegExp;
@@ -113,5 +121,9 @@ export type EphemeralOptions = {
      * solo para las pruebas
      */
     check?: ((url: string, body: string) => Promise<boolean>) | undefined;
+    /**
+     * dónde se apuntan los 429 (por defecto ~/.dotrino/tunnel-limits.json)
+     */
+    limitsFile?: string | undefined;
 };
 export type Provider = "cloudflare" | "ngrok";

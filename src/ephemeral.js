@@ -42,6 +42,12 @@ const TUNNEL_RETRY_MS = 60_000
 const TUNNEL_RETRY_MAX_MS = 30 * 60_000
 /** Antes de un envío se comprueba el túnel, salvo que se haya hecho hace menos de esto. */
 const HEALTH_RECHECK_MS = 60_000
+/**
+ * UN 429 SE RESPETA (dueño, 2026-12-16: «que se eviten los 429»). Si el proveedor dice que se le
+ * piden demasiados túneles, no se le vuelve a pedir en este rato, en ningún proceso de esta máquina
+ * (se apunta en `~/.dotrino/tunnel-limits.json`, que lee también el agente que arranca después).
+ */
+export const TUNNEL_RATE_LIMIT_MS = 60 * 60_000
 
 /** @param {string} url @param {string} body */
 async function defaultCheck (url, body) {
@@ -70,6 +76,21 @@ const CLOUDFLARED = {
 
 /** @param {string} msg @param {string} code */
 const fail = (msg, code) => Object.assign(new Error(msg), { code })
+
+/** ¿Este fallo es el proveedor diciendo «demasiadas peticiones»? @param {unknown} e */
+export const isRateLimited = (e) => /** @type {any} */ (e)?.code === 'tunnel-rate-limited' || /\b429\b|too many requests|rate.?limit/i.test(String(/** @type {any} */ (e)?.message || ''))
+
+/** @param {string} file @returns {Record<string, number>} proveedor → hasta cuándo no se le pide */
+function readLimits (file) {
+  try { const o = JSON.parse(fs.readFileSync(file, 'utf8')); return o && typeof o === 'object' ? o : {} } catch (_) { return {} }
+}
+/** @param {string} file @param {string} provider @param {number} until */
+function writeLimit (file, provider, until) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ ...readLimits(file), [provider]: until }))
+  } catch (_) { /* sin disco, el límite vale para este proceso (`limited`) */ }
+}
 
 /**
  * ¿Pide el perfil servidor propio? Devuelve la config, `null` si no lo pide, o lanza si está a medias.
@@ -111,6 +132,7 @@ export const TUNNEL_URL_RE = {
  * @property {(port: number, provider: Provider) => Promise<{ url: string, close: () => void }>} [openTunnel]  solo para las pruebas
  * @property {() => number} [now]  solo para las pruebas
  * @property {(url: string, body: string) => Promise<boolean>} [check]  solo para las pruebas
+ * @property {string} [limitsFile]  dónde se apuntan los 429 (por defecto ~/.dotrino/tunnel-limits.json)
  */
 
 /**
@@ -136,6 +158,11 @@ export function ephemeralServer (opts) {
   let starting = null
   /** @type {NodeJS.Timeout | null} */
   let gcTimer = null
+  const limitsFile = opts.limitsFile || path.join(os.homedir(), '.dotrino', 'tunnel-limits.json')
+  /** Los 429 de este proceso, por si no se pudo escribir el archivo. @type {Record<string, number>} */
+  const limited = {}
+  /** Hasta cuándo no se le pide un túnel a `prov` (0 si se puede). @param {string} prov */
+  const limitedUntil = (prov) => Math.max(limited[prov] || 0, Number(readLimits(limitsFile)[prov]) || 0)
 
   const tokenFor = (/** @type {string} */ id) => crypto.createHmac('sha256', secret).update(id).digest('hex')
   const okToken = (/** @type {string} */ id, /** @type {string} */ t) => {
@@ -208,6 +235,11 @@ export function ephemeralServer (opts) {
     let used = null
     const errors = []
     for (const prov of opts.providers) {
+      const until = limitedUntil(prov)
+      if (until > now()) {
+        errors.push(`${prov}: said 429 (too many tunnels); not asked again until ${new Date(until).toISOString()}`)
+        continue
+      }
       try {
         tunnel = await open(port, prov)
         used = prov
@@ -215,6 +247,10 @@ export function ephemeralServer (opts) {
       } catch (e) {
         const msg = /** @type {Error} */ (e)?.message || String(e)
         errors.push(`${prov}: ${msg}`)
+        if (isRateLimited(e)) {
+          limited[prov] = now() + TUNNEL_RATE_LIMIT_MS
+          writeLimit(limitsFile, prov, limited[prov])
+        }
         log(`[ephemeral] ${prov} did not open, ${opts.providers.indexOf(prov) < opts.providers.length - 1 ? 'trying the next one' : 'no more tunnels'}: ${msg}`)
       }
     }
@@ -228,9 +264,9 @@ export function ephemeralServer (opts) {
     return { server, port, tunnel }
   }
 
-  // TRAS UN FALLO, `warm` espera antes de volver a abrir el túnel: 1 min, y el doble cada vez hasta
+  // TRAS UN FALLO SE ESPERA antes de volver a abrir el túnel: 1 min, y el doble cada vez hasta
   // 30 min. Se llama con cada `ice()`, y sin esto el agente pedía un túnel nuevo cientos de veces
-  // por hora: Cloudflare contesta 429 a eso (2026-12-15). Un envío (`mailbox`) no espera.
+  // por hora: Cloudflare contesta 429 a eso (2026-12-15). Un envío tampoco se salta la espera.
   let failures = 0
   let retryAt = 0
 
@@ -268,7 +304,15 @@ export function ephemeralServer (opts) {
         log(`[ephemeral] ${live.tunnel.url} no longer reaches this machine: opening another tunnel`)
         live.tunnel.close(); live.server.close(); live = null
       }
-      const l = await ensure().catch(() => ensure())
+      // UN ENVÍO NUNCA ESPERA A QUE ABRA (dueño, 2026-12-16: «que se garantice el salto en falla»):
+      // abrir uno rápido de Cloudflare tarda hasta ~4 min, y antes el envío se quedaba ahí, y al
+      // fallar pedía otro en el acto (dos túneles por envío: de ahí los 429). Si no está abierto,
+      // se pide por debajo (respetando la espera y los 429) y este envío va por el siguiente escalón.
+      if (!live) {
+        if (!starting && now() >= retryAt) ensure().catch((e) => log(`[ephemeral] the tunnel did not open: ${e?.message || e}`))
+        throw fail(starting ? 'tunnel: still opening; this one goes by the next step' : `tunnel: not open (waiting until ${new Date(retryAt).toISOString()} after a failure)`, 'tunnel-not-ready')
+      }
+      const l = live
       const id = crypto.randomBytes(16).toString('hex')
       return {
         put: `http://127.0.0.1:${l.port}/u/${id}?t=${tokenFor(id)}`,
@@ -316,6 +360,14 @@ export async function openTunnel (provider, port, { ngrokToken, binDir, log = ()
     let buf = ''
     const onData = (/** @type {Buffer} */ d) => {
       buf = (buf + d.toString()).slice(-8192)
+      // EL 429 SE DICE COMO 429, en el acto: es lo que hace que no se vuelva a pedir en un rato.
+      // cloudflared lo escribe como `429 Too Many Requests`; ngrok, como ERR_NGROK_725 (se acabó lo
+      // del plan) o un 429.
+      if (/\b429\b|Too Many Requests|ERR_NGROK_725/i.test(buf)) {
+        clearTimeout(timer); close()
+        reject(fail(`tunnel: ${provider} said too many requests (429): ${buf.trim().split('\n').slice(-1)[0].slice(0, 200)}`, 'tunnel-rate-limited'))
+        return
+      }
       const m = TUNNEL_URL_RE[provider].exec(buf)
       if (m) { clearTimeout(timer); resolve(m[1] || m[0]) }
     }

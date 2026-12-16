@@ -12,6 +12,16 @@ const fakeTunnel = async (port) => { localPort = port; return { url: 'https://ep
 const local = (u) => String(u).replace('https://eph.test', `http://127.0.0.1:${localPort}`)
 const lfetch = (u, o) => fetch(local(u), o)
 const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'eph-'))
+// Cada prueba con su archivo de 429: nunca el de ~/.dotrino.
+const limits = () => path.join(dir(), 'tunnel-limits.json')
+/** Un envío no espera a que abra: se pide y se espera aquí a que esté. */
+async function ready (eph) {
+  eph.warm()
+  const end = Date.now() + 5000
+  while (!eph.url() && Date.now() < end) await new Promise((r) => setTimeout(r, 5))
+  assert.ok(eph.url(), 'el túnel abrió')
+}
+const settle = () => new Promise((r) => setTimeout(r, 30))
 
 test('tunnelConfig: nada, el elegido primero, ngrok solo con token, y uno desconocido', () => {
   assert.equal(tunnelConfig({}), null)
@@ -31,8 +41,9 @@ test('las URLs de cada túnel se reconocen en lo que imprimen', () => {
 })
 
 test('subir pide el token de ESE objeto; bajar es abierto; lo bajado se abre con la llave del aviso', async () => {
-  const eph = ephemeralServer({ providers: ['cloudflare'], dir: dir(), openTunnel: fakeTunnel })
+  const eph = ephemeralServer({ providers: ['cloudflare'], dir: dir(), limitsFile: limits(), openTunnel: fakeTunnel })
   try {
+    await ready(eph)
     const box = await eph.mailbox()
     // Sin token, o con el de otro objeto, no se sube nada.
     assert.equal((await fetch(box.put.replace(/\?t=.*/, ''), { method: 'PUT', body: 'x' })).status, 403)
@@ -50,8 +61,9 @@ test('subir pide el token de ESE objeto; bajar es abierto; lo bajado se abre con
 })
 
 test('lo caducado ya no se baja', async () => {
-  const eph = ephemeralServer({ providers: ['cloudflare'], dir: dir(), openTunnel: fakeTunnel, ttlMs: 50 })
+  const eph = ephemeralServer({ providers: ['cloudflare'], dir: dir(), limitsFile: limits(), openTunnel: fakeTunnel, ttlMs: 50 })
   try {
+    await ready(eph)
     const box = await eph.mailbox()
     assert.equal((await fetch(box.put, { method: 'PUT', body: 'hola' })).status, 201)
     assert.equal((await lfetch(box.get)).status, 200)
@@ -79,11 +91,10 @@ test('el túnel espera a que su nombre exista en los autoritativos; si no se lle
   await assert.rejects(waitPublished('a-b.trycloudflare.com', 'trycloudflare.com', Date.now() + 20, { resolver: never, stepMs: 5 }), /was not published/)
 })
 
-test('tras un fallo, warm espera antes de volver a abrir el túnel; un envío no espera', async () => {
+test('tras un fallo, se espera antes de volver a abrir el túnel, también en un envío (que no espera: sube de escalón)', async () => {
   let t = 0
   let tries = 0
-  const eph = ephemeralServer({ providers: ['cloudflare'], dir: dir(), now: () => t, openTunnel: async () => { tries++; throw Object.assign(new Error('429'), { code: 'tunnel-failed' }) } })
-  const settle = () => new Promise((r) => setTimeout(r, 20))
+  const eph = ephemeralServer({ providers: ['cloudflare'], dir: dir(), limitsFile: limits(), now: () => t, openTunnel: async () => { tries++; throw Object.assign(new Error('boom'), { code: 'tunnel-failed' }) } })
   try {
     eph.warm(); await settle()
     assert.equal(tries, 1)
@@ -95,25 +106,34 @@ test('tras un fallo, warm espera antes de volver a abrir el túnel; un envío no
     t = 61_000 + 90_000
     eph.warm(); await settle()
     assert.equal(tries, 2, 'el segundo fallo dobla la espera a 2 min')
-    await assert.rejects(eph.mailbox())
-    assert.ok(tries >= 3, 'un envío lo intenta aunque esté esperando')
+    await assert.rejects(eph.mailbox(), (e) => e.code === 'tunnel-not-ready')
+    await settle()
+    assert.equal(tries, 2, 'un envío dentro de la espera no pide otro túnel (eso eran los 429)')
+    t = 61_000 + 121_000
+    await assert.rejects(eph.mailbox(), (e) => e.code === 'tunnel-not-ready', 'pasada la espera lo pide por debajo, y este envío no espera')
+    await settle()
+    assert.equal(tries, 3)
   } finally { eph.close() }
 })
 
 test('si el primer túnel no abre se prueba el siguiente; si fallan todos, el error dice cada uno', async () => {
   const tried = []
   const eph = ephemeralServer({
-    providers: ['cloudflare', 'ngrok'], dir: dir(),
+    providers: ['cloudflare', 'ngrok'], dir: dir(), limitsFile: limits(),
     openTunnel: async (port, prov) => { tried.push(prov); if (prov === 'cloudflare') throw new Error('429'); return fakeTunnel(port) }
   })
   try {
+    await ready(eph)
     const box = await eph.mailbox()
     assert.deepEqual(tried, ['cloudflare', 'ngrok'])
     assert.match(box.get, /^https:\/\/eph\.test\/f\//)
   } finally { eph.close() }
-  const none = ephemeralServer({ providers: ['ngrok', 'cloudflare'], dir: dir(), openTunnel: async (_, prov) => { throw new Error(prov + ' down') } })
+  const logs = []
+  const none = ephemeralServer({ providers: ['ngrok', 'cloudflare'], dir: dir(), limitsFile: limits(), log: (m) => logs.push(m), openTunnel: async (_, prov) => { throw new Error(prov + ' down') } })
   try {
-    await assert.rejects(none.mailbox(), (e) => e.code === 'tunnel-failed' && /ngrok: ngrok down \| cloudflare: cloudflare down/.test(e.message))
+    await assert.rejects(none.mailbox(), (e) => e.code === 'tunnel-not-ready')
+    await settle()
+    assert.ok(logs.some((l) => /ngrok: ngrok down \| cloudflare: cloudflare down/.test(l)), 'el log dice cada uno')
   } finally { none.close() }
 })
 
@@ -122,11 +142,12 @@ test('antes de un envío se comprueba que el túnel sigue llegando; si no, se ab
   let reach = true
   const opened = []
   const eph = ephemeralServer({
-    providers: ['cloudflare', 'ngrok'], dir: dir(), now: () => t,
+    providers: ['cloudflare', 'ngrok'], dir: dir(), limitsFile: limits(), now: () => t,
     check: async () => reach,
     openTunnel: async (port, prov) => { opened.push(prov); if (prov === 'cloudflare' && opened.length > 1) throw new Error('429'); return fakeTunnel(port) }
   })
   try {
+    await ready(eph)
     await eph.mailbox()
     assert.deepEqual(opened, ['cloudflare'])
     reach = false
@@ -134,7 +155,33 @@ test('antes de un envío se comprueba que el túnel sigue llegando; si no, se ab
     await eph.mailbox()
     assert.deepEqual(opened, ['cloudflare'], 'comprobado hace menos de 1 min: no se pregunta')
     t = 120_000
-    await eph.mailbox()
-    assert.deepEqual(opened, ['cloudflare', 'cloudflare', 'ngrok'], 'ya no llega: se cierra y se abre otro, en orden')
+    await assert.rejects(eph.mailbox(), (e) => e.code === 'tunnel-not-ready', 'ya no llega: este envío sube de escalón')
+    await settle()
+    assert.deepEqual(opened, ['cloudflare', 'cloudflare', 'ngrok'], 'y se abre otro por debajo, en orden')
   } finally { eph.close() }
+})
+
+test('un 429 se respeta una hora, también en el agente que arranca después', async () => {
+  const file = limits()
+  let t = 1_000_000
+  const tried = []
+  const open = async (port, prov) => {
+    tried.push(prov)
+    if (prov === 'cloudflare') throw Object.assign(new Error('tunnel: cloudflare said too many requests (429)'), { code: 'tunnel-rate-limited' })
+    return fakeTunnel(port)
+  }
+  const a = ephemeralServer({ providers: ['cloudflare', 'ngrok'], dir: dir(), limitsFile: file, now: () => t, openTunnel: open })
+  try { await ready(a) } finally { a.close() }
+  assert.deepEqual(tried, ['cloudflare', 'ngrok'])
+  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).cloudflare > t, 'apuntado en el archivo')
+  // Otro proceso, media hora después: a Cloudflare no se le pide.
+  t += 30 * 60_000
+  const b = ephemeralServer({ providers: ['cloudflare', 'ngrok'], dir: dir(), limitsFile: file, now: () => t, openTunnel: open })
+  try { await ready(b) } finally { b.close() }
+  assert.deepEqual(tried, ['cloudflare', 'ngrok', 'ngrok'])
+  // Pasada la hora, sí.
+  t += 31 * 60_000
+  const c = ephemeralServer({ providers: ['cloudflare', 'ngrok'], dir: dir(), limitsFile: file, now: () => t, openTunnel: open })
+  try { await ready(c) } finally { c.close() }
+  assert.deepEqual(tried, ['cloudflare', 'ngrok', 'ngrok', 'cloudflare', 'ngrok'])
 })
