@@ -11,9 +11,13 @@
  * Si la bóveda no da el cajón, esto falla con `no-transport-permission`. El pilar lo toma como
  * «sin TURN ni buzón»: sigue por directo y por el proxio en partes (25 MB en vivo, 8 MB en la cola).
  *
- * El buzón es el bucket del perfil (`MAILBOX_*`). El servidor propio detrás de un túnel
- * (Cloudflare/ngrok, `TUNNEL_PROVIDER`) se quitó el 2026-12-15: sus límites eran muy bajos.
+ * El buzón es el bucket del perfil (`MAILBOX_*`). EL TÚNEL (ephemeral.js) es aparte: con
+ * `TUNNEL_PROVIDER` en el cajón, `tunnel()` da las mismas dos URLs servidas por un servidor de esta
+ * máquina detrás de Cloudflare o ngrok. El pilar (proxy-client ≥ 0.75.0) prueba el túnel primero,
+ * después el bucket y después el proxio en partes: un túnel que falla ya no deja el envío sin camino
+ * (dueño, 2026-12-15: «solamente si al fallar subiera de escalón y no fallara silenciosamente»).
  */
+import { ephemeralServer, tunnelConfig } from './ephemeral.js'
 import { requestDrawer } from '@dotrino/identity/vault/remote.js'
 import { DEFAULT_PROXY } from '../protocol.js'
 import { pubkeyId } from '@dotrino/identity/capabilities'
@@ -27,9 +31,9 @@ const DRAWER_CACHE_MS = 5 * 60 * 1000
  * La opción `transport` de `@dotrino/proxy-client` para un agente enrolado a una bóveda.
  * Un enlace propio (sin bóveda) no tiene perfil del que sacarlo: devuelve `null` y se dice.
  * @param {AgentLink} link
- * @param {{ requestDrawer?: typeof requestDrawer, openDrawer?: (sealed: any, opts: any) => Promise<Record<string, string>> }} [deps]
+ * @param {{ requestDrawer?: typeof requestDrawer, openDrawer?: (sealed: any, opts: any) => Promise<Record<string, string>>, ephemeral?: typeof ephemeralServer, log?: (m: string) => void }} [deps]
  *   solo para las pruebas: la bóveda de mentira. En producción, los del pilar.
- * @returns {{ ice: () => Promise<any>, mailbox: () => Promise<any> } | null}
+ * @returns {{ ice: () => Promise<any>, mailbox: () => Promise<any>, tunnel: () => Promise<any> } | null}
  */
 export function linkTransport (link, deps = {}) {
   const askDrawer = deps.requestDrawer || requestDrawer
@@ -39,6 +43,8 @@ export function linkTransport (link, deps = {}) {
   let cache = null
   /** @type {Promise<Record<string, string>> | null} */
   let pending = null
+  /** @type {{ key: string, server: ReturnType<typeof ephemeralServer> } | null} */
+  let own = null
 
   async function vars () {
     if (cache && Date.now() - cache.at < DRAWER_CACHE_MS) return cache.vars
@@ -71,11 +77,42 @@ export function linkTransport (link, deps = {}) {
     try { return await pending } finally { pending = null }
   }
 
+  /**
+   * El servidor efímero de la configuración `v`, o null si el perfil no tiene túnel. Uno por
+   * configuración: si el perfil cambia de túnel, se cierra el viejo.
+   * @param {Record<string, string>} v
+   */
+  function ownServer (v) {
+    const tun = tunnelConfig(v)
+    if (!tun) {
+      own?.server.close()
+      own = null
+      return null
+    }
+    const key = `${tun.providers.join(',')}:${tun.ngrokToken || ''}`
+    if (own?.key !== key) {
+      own?.server.close()
+      own = { key, server: (deps.ephemeral || ephemeralServer)({ ...tun, log: deps.log || ((m) => console.log(m)) }) }
+    }
+    return own.server
+  }
+
   return {
     async ice () {
       const v = await vars()
+      // EL TÚNEL SE ABRE AL LEER LA CONFIGURACIÓN, no con el primer archivo: uno rápido de
+      // Cloudflare tarda ~1,5 min en publicarse (2026-12-09), y eso se lo comería el que envía.
+      // `ice()` es lo primero que se pide al arrancar y al cambiar el cajón. Una config de túnel
+      // mal puesta no tumba el TURN: se dice en el log, y el envío la verá en `tunnel()`.
+      try { ownServer(v)?.warm() } catch (e) { (deps.log || console.log)(`[ephemeral] ${/** @type {any} */ (e)?.message || e}`) }
       const { iceServersFrom } = await import('@dotrino/proxy-client')
       return iceServersFrom(v, { who: await pubkeyId(link.device.publickey) })
+    },
+    /** Las URLs del túnel; `no-tunnel` si el perfil no lo pide (el pilar pasa al bucket). */
+    async tunnel () {
+      const server = ownServer(await vars())
+      if (!server) throw Object.assign(new Error('transport: there is no tunnel in this profile'), { code: 'no-tunnel' })
+      return server.mailbox()
     },
     async mailbox () {
       const v = await vars()

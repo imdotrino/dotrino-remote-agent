@@ -68,3 +68,26 @@ test('un enlace sin llave de cifrado lo dice al pedir, sin romper la identidad',
   const t = linkTransport(link, { requestDrawer: async () => { throw new Error('no debería preguntar') }, openDrawer: async () => VARS })
   await assert.rejects(() => /** @type {any} */ (t).ice(), (/** @type {any} */ e) => e.code === 'no-enc-key')
 })
+
+test('el túnel va aparte del bucket: tunnel() da el servidor propio, mailbox() sigue siendo el bucket', async () => {
+  const link = await vaultLink()
+  let warmed = 0
+  let made = 0
+  const t = /** @type {any} */ (linkTransport(/** @type {any} */ (link), {
+    requestDrawer: async () => ({ sealed: {}, acta: {} }),
+    openDrawer: async () => ({ ...VARS, TUNNEL_PROVIDER: 'cloudflare' }),
+    ephemeral: /** @type {any} */ (() => { made++; return { warm () { warmed++ }, mailbox: async () => ({ put: 'p', get: 'g' }), close () {} } }),
+    log: () => {}
+  }))
+  await t.ice()
+  assert.equal(warmed, 1, 'el túnel arranca al leer la configuración')
+  assert.deepEqual(await t.tunnel(), { put: 'p', get: 'g' })
+  await t.ice()
+  assert.equal(made, 1, 'el mismo servidor, no uno por llamada')
+})
+
+test('sin TUNNEL_PROVIDER, tunnel() dice no-tunnel (el pilar pasa al bucket sin avisar)', async () => {
+  const link = await vaultLink()
+  const t = /** @type {any} */ (linkTransport(/** @type {any} */ (link), { requestDrawer: async () => ({ sealed: {}, acta: {} }), openDrawer: async () => VARS }))
+  await assert.rejects(() => t.tunnel(), (/** @type {any} */ e) => e.code === 'no-tunnel')
+})
