@@ -171,7 +171,7 @@ const ackWaitFor = (bytes) => ACK_WAIT_MS + Math.ceil(bytes / (1024 * 1024)) * A
  * @param {{ set: (f: () => void, ms: number) => any, clear: (t: any) => void }} [args.timers]  solo para las pruebas
  */
 export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => false, onMessage, onAck, warn = () => {}, timers = { set: setTimeout, clear: clearTimeout } }) {
-  /** Lo mandado y todavía sin acuse, por `<mid>|<pub>`. @type {Map<string, { timer: any, pub: string, bytes: number }>} */
+  /** Lo mandado y todavía sin acuse, por `<mid>|<pub>`. @type {Map<string, { timer: any, pub: string, bytes: number, m: Member, payload: Record<string, unknown> }>} */
   const unacked = new Map()
   const keyOf = (/** @type {string} */ id, /** @type {string} */ pub) => `${id}|${pub}`
 
@@ -215,8 +215,41 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
       if (unacked.has(key)) watch(m, payload, tryNo + 1)
     }, wait)
     timer?.unref?.()
-    unacked.set(key, { timer, pub: m.pub, bytes: fileBytes(payload) })
+    unacked.set(key, { timer, pub: m.pub, bytes: fileBytes(payload), m, payload })
   }
+
+  /**
+   * Avisa al aparato de que su archivo no le llegó (`failureNotice`), en el mismo hilo.
+   * @param {Member} m @param {Record<string, unknown>} payload @param {Error & { code?: string }} e
+   */
+  const tellFailed = async (m, payload, e) => {
+    const file = /** @type {OwnFile} */ (payload.file)
+    /** @type {Record<string, unknown>} */
+    const notice = { type: DM, mid: globalThis.crypto.randomUUID(), text: failureNotice(/** @type {string} */ (payload.text || ''), file, e), ts: Date.now() }
+    if (payload.ctx) notice.ctx = payload.ctx
+    if (payload.chat) notice.chat = payload.chat
+    try { await deliver(m, notice); watch(m, notice, 1) }
+    catch (e2) { warn(`own failure notice to ${m.label || m.pub.slice(0, 12)} failed too: ${/** @type {Error} */ (e2).message}`) }
+  }
+
+  // LO QUE FALLA DESPUÉS DE SALIR TAMBIÉN SE DICE (dueño, 2026-12-15: el túnel vuelve «solamente si
+  // al fallar subiera de escalón y no fallara silenciosamente»). El pilar reenvía por el siguiente
+  // escalón cuando el aparato no pudo bajar el archivo (`transport_step_failed`, se apunta); si ya no
+  // queda escalón (`send_failed`), al aparato le llega el aviso de que no le llegó.
+  client.on?.('error', (/** @type {any} */ ev) => {
+    if (ev?.type === 'transport_step_failed') {
+      warn(`own message ${ev.id || '?'}: the ${ev.step} step failed${ev.remote ? ' on the receiving side' : ''} (${ev.code}); trying the next one`)
+      return
+    }
+    if (ev?.type !== 'send_failed' || typeof ev.id !== 'string') return
+    for (const [key, w] of unacked) {
+      if (!key.startsWith(`${ev.id}|`) || !samePubkey(w.pub, ev.to)) continue
+      unacked.delete(key)
+      timers.clear(w.timer)
+      warn(`own message ${ev.id} to ${w.m.label || w.pub.slice(0, 12)} did not get there (${ev.code})`)
+      if (w.payload.file) tellFailed(w.m, w.payload, Object.assign(new Error(ev.code), { code: ev.code }))
+    }
+  })
 
   /**
    * El miembro del acta que selló esto, o null. Si no está, se trae el acta una vez: el aparato
@@ -309,14 +342,7 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
         // SI EL ARCHIVO NO SALE, EL APARATO SE ENTERA (dueño, 2026-12-15: «si falla el transporte
         // debería notificar a messenger»). Un texto corto sí cabe por el proxio aunque el camino
         // del archivo (buzón, TURN) esté caído; en el mismo hilo y con el mismo contexto.
-        if (file) {
-          /** @type {Record<string, unknown>} */
-          const notice = { type: DM, mid: globalThis.crypto.randomUUID(), text: failureNotice(text, file, e), ts: Date.now() }
-          if (context) notice.ctx = context
-          if (room) notice.chat = room
-          try { await deliver(m, notice); watch(m, notice, 1) }
-          catch (e2) { warn(`own failure notice to ${m.label || m.pub.slice(0, 12)} failed too: ${/** @type {Error} */ (e2).message}`) }
-        }
+        if (file) await tellFailed(m, payload, e)
       }
     }
     if (!sentTo.length) throw fail(failed[0]?.code || 'send-failed', failed[0]?.error || 'could not send to any device')

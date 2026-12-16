@@ -293,3 +293,21 @@ test('si el archivo no sale, al aparato le llega un texto que dice qué no lleg�
   assert.match(n.text, /mira esto$/)
   assert.deepEqual(n.ctx, { title: 'Consola 1' })
 })
+
+test('si el pilar ya no tiene escalón (send_failed tras el «no pude bajarlo»), al aparato le llega el aviso del archivo', async () => {
+  const client = /** @type {any} */ (fakeClient())
+  /** @type {any[]} */
+  const listeners = []
+  client.on = (/** @type {string} */ ev, /** @type {any} */ f) => { if (ev === 'error') listeners.push(f) }
+  const own = ownMessages({ client, myPub: ME, acta: () => acta, catchUp: async () => false, timers: { set: () => ({}), clear: () => {} } })
+  const r = await own.send({ text: 'mira', file: { name: 'v.mp4', mime: 'video/mp4', data: new Uint8Array(2 * 1048576) }, to: 'Teléfono' })
+  assert.equal(client.sent.length, 1)
+  for (const f of listeners) f({ type: 'transport_step_failed', id: r.id, to: PHONE.pub, step: 'tunnel', code: 'mailbox-fetch-failed', remote: true })
+  assert.equal(client.sent.length, 1, 'un escalón que falla no avisa al usuario: el pilar sigue por el siguiente')
+  for (const f of listeners) f({ type: 'send_failed', id: r.id, to: PHONE.pub, code: 'needs-direct-or-config' })
+  await new Promise((res) => setTimeout(res, 10))
+  assert.equal(client.sent.length, 2)
+  assert.match(client.sent[1].payload.text, /No te llegó «v\.mp4» \(2\.0 MB\).*needs-direct-or-config/)
+  assert.match(client.sent[1].payload.text, /mira/)
+  assert.deepEqual(own.pending(), [{ id: client.sent[1].payload.mid, pub: PHONE.pub }], 'el original ya no se espera; el aviso sí')
+})

@@ -30,7 +30,7 @@ Provee lo común — y **solo** eso:
   `transport.tunnel()`. Subir pide un token de un solo objeto; bajar es abierto (va cifrado, el nombre
   es aleatorio y caduca a las 24 h). `cloudflared` se baja una vez, versión fija y comprobada por su
   hash; `ngrok` tiene que estar en el PATH. Se quitó en 0.61.0 por fallar en silencio (reemplazaba al
-  bucket) y volvió en 0.62.0 como un escalón más: el pilar (proxy-client ≥ 0.75.0) lo prueba antes
+  bucket) y volvió en 0.62.0 como un escalón más (desde 0.63.0, si al final no le llega, el aparato recibe el aviso de «no te llegó»): el pilar (proxy-client ≥ 0.75.0) lo prueba antes
   del bucket, y si no sube, o quien recibe no lo puede bajar, sigue por el bucket y después por el
   proxio en partes, avisando con `transport_step_failed`.
 - **Autodescubrimiento** de agentes por label (`listVaultDevices` + filtro).
