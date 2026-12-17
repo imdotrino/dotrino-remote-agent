@@ -212,17 +212,22 @@ export function refreshChain(link: AgentLink, { dir }?: {
  * no se manda ni se atiende. La necesita quien NO usa `startRemoteAgent` (que ya la trae sola):
  * un servicio que solo lee su cajón y un bot que corre por cron.
  *
- * Con un acta ya guardada no toca la red. Sin ella la pide UNA vez: esa petición es la única que
- * sale sin sellar, y solo mientras dura la migración; después toca enrolar de nuevo (el alta trae
- * el acta). No lanza: devuelve qué pasó.
+ * Con un acta ya guardada no toca la red. Sin ella mira primero la CACHÉ DE ACTAS DEL PROXIO
+ * (2026-12-17): desde el corte del 2026-12-15 la petición a la bóveda sin acta sale sin sellar y
+ * se rechaza, así que un enlace de antes de 0.57.0 (el de dotrino-names) no tenía otra forma de
+ * conseguirla. Lo del proxio pasa por `keepRecord`, con la misma regla que lo de la bóveda:
+ * sellada por `link.iss`, nombra a esta máquina y no es anterior a su papel. El proxio no puede
+ * colar nada; como mucho no la tiene, y entonces se le pregunta a la bóveda. No lanza: devuelve
+ * qué pasó.
  *
  * @param {AgentLink} link  se muta con el acta
- * @param {{ dir?: string, request?: typeof requestDevices }} [opts]
+ * @param {{ dir?: string, request?: typeof requestDevices, cached?: typeof actasFromProxy }} [opts]
  * @returns {Promise<{ ok: boolean, seq?: number, reason?: string }>}
  */
-export function ensureRecord(link: AgentLink, { dir, request }?: {
+export function ensureRecord(link: AgentLink, { dir, request, cached }?: {
     dir?: string;
     request?: typeof requestDevices;
+    cached?: typeof actasFromProxy;
 }): Promise<{
     ok: boolean;
     seq?: number;
@@ -306,4 +311,14 @@ export type AgentLink = {
     blocked?: string[] | undefined;
 };
 import { requestDevices } from '@dotrino/identity/vault/remote.js';
+/**
+ * Las actas de una cuenta que guarda el proxio (`getActas`, websocket-proxy ≥ 1.10.0). NO son de
+ * confianza por venir de aquí: quien las usa las pasa por `keepRecord`.
+ * @param {{ proxy: string, profileId: string }} opts
+ * @returns {Promise<DotrinoActa[]>}
+ */
+declare function actasFromProxy({ proxy, profileId }: {
+    proxy: string;
+    profileId: string;
+}): Promise<DotrinoActa[]>;
 import { RENEW_BEFORE_MS } from '../protocol.js';

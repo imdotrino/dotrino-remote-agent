@@ -98,8 +98,9 @@ test('ensureRecord: sin acta la pide una vez, la comprueba y la guarda en disco'
   const link = { device: machine, iss: vault.publickey, proxy: 'ws://127.0.0.1:1', cert: { seq: acta.seq } }
   let asked = 0
   const request = async () => { asked++; return { acta } }
-  assert.deepEqual(await ensureRecord(link, { dir, request }), { ok: true, seq: acta.seq })
-  assert.deepEqual(await ensureRecord(link, { dir, request }), { ok: true, seq: acta.seq })
+  const cached = async () => []
+  assert.deepEqual(await ensureRecord(link, { dir, request, cached }), { ok: true, seq: acta.seq })
+  assert.deepEqual(await ensureRecord(link, { dir, request, cached }), { ok: true, seq: acta.seq })
   assert.equal(asked, 1)
   const saved = loadLink(dir)
   assert.equal(saved.actaTrusted, true); assert.equal(saved.acta.seq, acta.seq)
@@ -110,8 +111,37 @@ test('ensureRecord: un acta que no firmó la bóveda del enlace no se guarda', a
   const other = await makeDeviceKey()
   const dir = mkdtempSync(join(tmpdir(), 'ra-record-'))
   const link = { device: machine, iss: other.publickey, proxy: 'ws://127.0.0.1:1', cert: { seq: acta.seq } }
-  const r = await ensureRecord(link, { dir, request: async () => ({ acta }) })
+  const r = await ensureRecord(link, { dir, request: async () => ({ acta }), cached: async () => [acta] })
   assert.equal(r.ok, false); assert.match(r.reason, /not-sealed-by-pinned-vault/)
+  assert.equal(link.acta, undefined)
+})
+
+// Desde el corte del 2026-12-15 la petición a la bóveda sin acta sale sin sellar y se rechaza: el
+// enlace la saca de la caché del proxio, con la misma regla.
+test('ensureRecord: sin acta la saca de la caché del proxio y no le pregunta a la bóveda', async () => {
+  const { vault, machine, acta } = await account()
+  const dir = mkdtempSync(join(tmpdir(), 'ra-record-'))
+  const link = { device: machine, iss: vault.publickey, proxy: 'ws://127.0.0.1:1', cert: { seq: acta.seq } }
+  let asked = 0
+  const request = async () => { asked++; throw Object.assign(new Error('requests must be sealed'), { code: 'request-unsealed' }) }
+  /** @type {string[]} */
+  const profiles = []
+  const cached = async ({ profileId }) => { profiles.push(profileId); return [acta] }
+  assert.deepEqual(await ensureRecord(link, { dir, request, cached }), { ok: true, seq: acta.seq })
+  assert.equal(asked, 0)
+  assert.deepEqual(profiles, [vault.publickey])
+  assert.equal(loadLink(dir).actaTrusted, true)
+})
+
+test('ensureRecord: lo del proxio que no pasa la regla no se guarda, y el fallo dice por qué', async () => {
+  const { machine, acta } = await account()
+  const other = await makeDeviceKey()
+  const dir = mkdtempSync(join(tmpdir(), 'ra-record-'))
+  const link = { device: machine, iss: other.publickey, proxy: 'ws://127.0.0.1:1', cert: { seq: acta.seq } }
+  const request = async () => { throw Object.assign(new Error('requests must be sealed'), { code: 'request-unsealed' }) }
+  const r = await ensureRecord(link, { dir, request, cached: async () => [acta] })
+  assert.equal(r.ok, false)
+  assert.match(r.reason, /requests must be sealed \(proxy cache: not-sealed-by-pinned-vault\)/)
   assert.equal(link.acta, undefined)
 })
 

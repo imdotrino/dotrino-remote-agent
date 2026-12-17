@@ -436,29 +436,66 @@ export async function refreshChain (link, { dir = dataDir() } = {}) {
  * no se manda ni se atiende. La necesita quien NO usa `startRemoteAgent` (que ya la trae sola):
  * un servicio que solo lee su cajón y un bot que corre por cron.
  *
- * Con un acta ya guardada no toca la red. Sin ella la pide UNA vez: esa petición es la única que
- * sale sin sellar, y solo mientras dura la migración; después toca enrolar de nuevo (el alta trae
- * el acta). No lanza: devuelve qué pasó.
+ * Con un acta ya guardada no toca la red. Sin ella mira primero la CACHÉ DE ACTAS DEL PROXIO
+ * (2026-12-17): desde el corte del 2026-12-15 la petición a la bóveda sin acta sale sin sellar y
+ * se rechaza, así que un enlace de antes de 0.57.0 (el de dotrino-names) no tenía otra forma de
+ * conseguirla. Lo del proxio pasa por `keepRecord`, con la misma regla que lo de la bóveda:
+ * sellada por `link.iss`, nombra a esta máquina y no es anterior a su papel. El proxio no puede
+ * colar nada; como mucho no la tiene, y entonces se le pregunta a la bóveda. No lanza: devuelve
+ * qué pasó.
  *
  * @param {AgentLink} link  se muta con el acta
- * @param {{ dir?: string, request?: typeof requestDevices }} [opts]
+ * @param {{ dir?: string, request?: typeof requestDevices, cached?: typeof actasFromProxy }} [opts]
  * @returns {Promise<{ ok: boolean, seq?: number, reason?: string }>}
  */
-export async function ensureRecord (link, { dir = dataDir(), request = requestDevices } = {}) {
+export async function ensureRecord (link, { dir = dataDir(), request = requestDevices, cached = actasFromProxy } = {}) {
   if (!link?.device?.privateJwk || !link?.cert || !link?.iss) return { ok: false, reason: 'invalid link' }
   const have = trustedActaOf(link)
   if (have) return { ok: true, seq: have.seq }
   installNodeGlobals(dir)
+  /** @type {string} */
+  let cacheReason = 'none in the proxy cache'
+  try {
+    for (const acta of await cached({ proxy: link.proxy || DEFAULT_PROXY, profileId: link.iss })) {
+      const r = await keepRecord(link, acta)
+      if (r.adopt) { saveLink(dir, link); return { ok: true, seq: link.actaSeq } }
+      cacheReason = 'proxy cache: ' + r.reason
+    }
+  } catch (err) {
+    const e = /** @type {Error & { code?: string } | undefined} */ (err)
+    cacheReason = 'proxy cache: ' + (e?.code || e?.message || 'unreachable')
+  }
   try {
     const { acta } = await request({ master: link.iss, proxy: link.proxy || DEFAULT_PROXY, device: link.device, cert: link.cert })
     const r = await keepRecord(link, acta)
-    if (!r.adopt) return { ok: false, reason: 'record not trusted: ' + r.reason }
+    if (!r.adopt) return { ok: false, reason: 'record not trusted: ' + r.reason + ' (' + cacheReason + ')' }
     saveLink(dir, link)
     return { ok: true, seq: link.actaSeq }
   } catch (err) {
     const e = /** @type {Error & { code?: string } | undefined} */ (err)
-    return { ok: false, reason: e?.message || e?.code || 'unreachable' }
+    return { ok: false, reason: (e?.message || e?.code || 'unreachable') + ' (' + cacheReason + ')' }
   }
+}
+
+/** Lo que se espera al proxio para preguntarle por las actas. */
+const ACTA_CACHE_TIMEOUT_MS = 10000
+
+/**
+ * Las actas de una cuenta que guarda el proxio (`getActas`, websocket-proxy ≥ 1.10.0). NO son de
+ * confianza por venir de aquí: quien las usa las pasa por `keepRecord`.
+ * @param {{ proxy: string, profileId: string }} opts
+ * @returns {Promise<DotrinoActa[]>}
+ */
+async function actasFromProxy ({ proxy, profileId }) {
+  const { WebSocketProxyClient } = await import('@dotrino/proxy-client')
+  // Un cliente de una sola consulta: no acepta canales directos, pero no apaga WebRTC.
+  const c = new WebSocketProxyClient({ url: proxy, autoReconnect: false, acceptDirectFrom: () => false })
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let t
+  const timeout = new Promise((_resolve, reject) => { t = setTimeout(() => reject(Object.assign(new Error('proxy did not answer'), { code: 'timeout' })), ACTA_CACHE_TIMEOUT_MS) })
+  try {
+    return /** @type {DotrinoActa[]} */ (await Promise.race([(async () => { await c.connect(); return c.getActas(profileId) })(), timeout]))
+  } finally { clearTimeout(t); try { c.close() } catch (_) {} }
 }
 
 /**
