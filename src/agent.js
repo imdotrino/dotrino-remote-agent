@@ -31,7 +31,8 @@ import { hasOwnProfile, openOwnVault } from './own-profile.js'
 import { installNodeGlobals } from '../node-globals.js'
 import { makeEphemeral, deriveKey, seal, open } from '../e2e.js'
 import { makeCatchUp, makeThrottle } from './catch-up.js'
-import { ownMessages } from './own.js'
+import { ownMessages, FILE_ASK } from './own.js'
+import { sentFileStore } from './sent-files.js'
 
 /** Fallos de `verifyChain` que un acta más nueva no arregla: el saludo no prueba ni quién lo firmó. */
 const PRE_AUTH = new Set(['shape', 'no-device-pubkey', 'bad-action-signature', 'cert-device-mismatch'])
@@ -770,6 +771,7 @@ async function runRemoteAgent (opts = {}, dir, loaded, ownVault) {
     client, myPub, acta: trustedActa, catchUp,
     isBlocked: (pub) => blockedSet.has(pub),
     onMessage: opts.onOwnMessage, onAck: opts.onOwnAck,
+    sentFiles: sentFileStore(dir),
     warn: (line) => { if (!opts.quiet) console.error('[remote-agent] ' + line) }
   })
   isOwnToken = own.isOwnToken
@@ -777,7 +779,7 @@ async function runRemoteAgent (opts = {}, dir, loaded, ownVault) {
   client.on('message', (/** @type {string} */ from, /** @type {any} */ payload, /** @type {any} */ meta) => {
     if (!payload || typeof payload !== 'object') return
     // Un mensaje de otro aparato de la cuenta (own.js): sellado, y solo DM o su acuse.
-    if (meta?.sealed && (payload.type === 'DM' || payload.type === 'DM_ACK')) {
+    if (meta?.sealed && (payload.type === 'DM' || payload.type === 'DM_ACK' || payload.type === FILE_ASK)) {
       own.handle(from, payload, meta).catch((e) => { if (!opts.quiet) console.error('[remote-agent] own message:', /** @type {Error} */ (e).message) })
       return
     }

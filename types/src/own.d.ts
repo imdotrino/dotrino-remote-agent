@@ -53,9 +53,10 @@ export function validCtx(ctx: unknown): OwnContext | null;
  * @param {(m: OwnMessage) => void} [args.onMessage]
  * @param {(id: string, from: string) => void} [args.onAck]
  * @param {(line: string) => void} [args.warn]
+ * @param {import('./sent-files.js').SentFileStore | null} [args.sentFiles]  lo mandado, para darlo a quien lo pida (`FILE_ASK`)
  * @param {{ set: (f: () => void, ms: number) => any, clear: (t: any) => void }} [args.timers]  solo para las pruebas
  */
-export function ownMessages({ client, myPub, acta, catchUp, isBlocked, onMessage, onAck, warn, timers }: {
+export function ownMessages({ client, myPub, acta, catchUp, isBlocked, onMessage, onAck, warn, sentFiles, timers }: {
     client: any;
     myPub: string;
     acta: () => ({
@@ -66,6 +67,7 @@ export function ownMessages({ client, myPub, acta, catchUp, isBlocked, onMessage
     onMessage?: ((m: OwnMessage) => void) | undefined;
     onAck?: ((id: string, from: string) => void) | undefined;
     warn?: ((line: string) => void) | undefined;
+    sentFiles?: import("./sent-files.js").SentFileStore | null | undefined;
     timers?: {
         set: (f: () => void, ms: number) => any;
         clear: (t: any) => void;
@@ -106,6 +108,9 @@ export function ownMessages({ client, myPub, acta, catchUp, isBlocked, onMessage
 /** La marca del sobre: la del messenger, que es quien enseña estos mensajes. */
 export const OWN_APP: "messenger";
 export const DM: "DM";
+/** Un aparato pide el archivo de un mensaje que no tiene (`{ type, id }`), y la respuesta (`{ type, id, file }`). */
+export const FILE_ASK: "FILE_ASK";
+export const FILE_GIVE: "FILE_GIVE";
 export const DM_ACK: "DM_ACK";
 /**
  * HASTA QUE EL APARATO DIGA «RECIBIDO» (dueño, 2026-12-06: la tablet recibió un video y el

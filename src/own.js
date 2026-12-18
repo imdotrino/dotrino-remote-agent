@@ -34,6 +34,9 @@ import { samePubkey } from '@dotrino/identity/acta'
 /** La marca del sobre: la del messenger, que es quien enseña estos mensajes. */
 export const OWN_APP = 'messenger'
 export const DM = 'DM'
+/** Un aparato pide el archivo de un mensaje que no tiene (`{ type, id }`), y la respuesta (`{ type, id, file }`). */
+export const FILE_ASK = 'FILE_ASK'
+export const FILE_GIVE = 'FILE_GIVE'
 export const DM_ACK = 'DM_ACK'
 
 /**
@@ -168,9 +171,10 @@ const ackWaitFor = (bytes) => ACK_WAIT_MS + Math.ceil(bytes / (1024 * 1024)) * A
  * @param {(m: OwnMessage) => void} [args.onMessage]
  * @param {(id: string, from: string) => void} [args.onAck]
  * @param {(line: string) => void} [args.warn]
+ * @param {import('./sent-files.js').SentFileStore | null} [args.sentFiles]  lo mandado, para darlo a quien lo pida (`FILE_ASK`)
  * @param {{ set: (f: () => void, ms: number) => any, clear: (t: any) => void }} [args.timers]  solo para las pruebas
  */
-export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => false, onMessage, onAck, warn = () => {}, timers = { set: setTimeout, clear: clearTimeout } }) {
+export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => false, onMessage, onAck, warn = () => {}, sentFiles = null, timers = { set: setTimeout, clear: clearTimeout } }) {
   /** Lo mandado y todavía sin acuse, por `<mid>|<pub>`. @type {Map<string, { timer: any, pub: string, bytes: number, m: Member, payload: Record<string, unknown> }>} */
   const unacked = new Map()
   const keyOf = (/** @type {string} */ id, /** @type {string} */ pub) => `${id}|${pub}`
@@ -279,9 +283,22 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
    * @param {string | null} from @param {any} payload @param {any} meta
    */
   const handle = async (from, payload, meta) => {
-    if (!meta?.sealed || (payload?.type !== DM && payload?.type !== DM_ACK)) return false
+    if (!meta?.sealed || ![DM, DM_ACK, FILE_ASK].includes(payload?.type)) return false
     const m = await senderOf(from, meta)
     if (!m) return true
+    // UN APARATO PIDE UN ARCHIVO QUE LE MANDÉ y no tiene (messenger ≥ 0.30.0): si sigue guardado, va
+    // otra vez, solo a ese aparato.
+    if (payload.type === FILE_ASK) {
+      const id = payload.id
+      if (typeof id !== 'string' || !id || id.length > 64 || !sentFiles) return true
+      let f
+      try { f = sentFiles.get(id) } catch (e) { warn(`could not read the kept file ${id}: ${/** @type {Error} */ (e).message}`); return true }
+      if (!f) return true
+      const give = { type: FILE_GIVE, id, file: { name: f.name, mime: f.mime, size: f.data.length, data: f.data, w: f.w || 0, h: f.h || 0 } }
+      try { await client.sendSealed([m.pub], give, { peerEncPub: m.encPub, app: OWN_APP, quiet: true }) }
+      catch (e) { warn(`could not give the file ${id} to ${m.label || m.pub.slice(0, 12)}: ${/** @type {Error} */ (e).message}`) }
+      return true
+    }
     if (payload.type === DM_ACK) {
       if (typeof payload.id === 'string') {
         const w = unacked.get(keyOf(payload.id, m.pub))
@@ -331,6 +348,10 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     const payload = { type: DM, mid: id, text, ts: Date.now() }
     // `size`: quien recibe compara con lo que le llegó y dice si está incompleto (messenger ≥ 0.28.0).
     if (file) payload.file = { name: file.name, mime: file.mime, size: file.data.length, data: file.data, w: file.w || 0, h: file.h || 0 }
+    // Guardado 7 días (cifrado) para el aparato que no lo reciba y lo pida (`FILE_ASK`).
+    if (file && sentFiles) {
+      try { sentFiles.put(id, file) } catch (e) { warn(`could not keep the file of ${id} for whoever asks: ${/** @type {Error} */ (e).message}`) }
+    }
     if (context) payload.ctx = context
     if (room) payload.chat = room
     const sentTo = []

@@ -80,7 +80,7 @@ export function startRemoteAgent(opts?: {
     sendOwn: ({ text, file, to, ctx, chat, mid }: {
         text?: string;
         file?: OwnFile | null;
-        to?: string | null;
+        to? /** @type {number | null} */: string | null;
         ctx?: OwnContext | null;
         chat?: OwnChat | null;
         mid?: string | null;
