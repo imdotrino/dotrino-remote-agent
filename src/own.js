@@ -329,7 +329,8 @@ export function ownMessages ({ client, myPub, acta, catchUp, isBlocked = () => f
     const id = mid || globalThis.crypto.randomUUID()
     /** @type {Record<string, unknown>} */
     const payload = { type: DM, mid: id, text, ts: Date.now() }
-    if (file) payload.file = { name: file.name, mime: file.mime, data: file.data, w: file.w || 0, h: file.h || 0 }
+    // `size`: quien recibe compara con lo que le llegó y dice si está incompleto (messenger ≥ 0.28.0).
+    if (file) payload.file = { name: file.name, mime: file.mime, size: file.data.length, data: file.data, w: file.w || 0, h: file.h || 0 }
     if (context) payload.ctx = context
     if (room) payload.chat = room
     const sentTo = []
